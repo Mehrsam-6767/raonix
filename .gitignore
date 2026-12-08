@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# Local model weights (large; download with scripts/download-model.sh)
+models/*.gguf
+models/*.bin
+models/*.part
+models/SHA256SUMS
+
+# Local llama.cpp checkout / build output
+runtime/llama.cpp/
+runtime/bin/
+runtime/*.log
+
+# Runtime state
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

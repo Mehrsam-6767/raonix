@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Raonix
+GenericName=Local AI Workspace
+Comment=Private local chat and work assistant powered by Raon-1 mini
+Exec="/home/mehrsam/Coding/Python/Personal Projects/Raonix/raonix.sh"
+Path=/home/mehrsam/Coding/Python/Personal Projects/Raonix
+Icon=/home/mehrsam/Coding/Python/Personal Projects/Raonix/assets/icon.png
+Terminal=false
+Categories=Network;Chat;
+Keywords=raonix;raon;ai;chat;work;llm;local;private;
+StartupNotify=true
+StartupWMClass=Raonix

@@ -1,0 +1,7 @@
+# Normalise line endings
+* text=auto eol=lf
+
+# Binaries
+*.png binary
+*.gguf binary
+*.so binary
