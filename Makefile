@@ -4,7 +4,7 @@ run:
 	./raonix.sh
 
 check:
-	python3 -m py_compile raonix.py
+	python3 -m py_compile raonix.py raonix_rtl.py
 	@for script in raonix.sh scripts/*.sh; do bash -n "$$script" || exit 1; done
 	@echo "checks passed"
 

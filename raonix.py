@@ -40,6 +40,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from collections import deque
@@ -49,9 +50,11 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
+from raonix_rtl import RTLInput, is_rtl, to_visual
+
 APP_NAME = "Raonix"
 APP_TITLE = "Raonix"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 APP_TAGLINE = "Local AI workspace"
 COPYRIGHT = "Copyright (c) 2026 Mehrsam Jafarian (GitHub: Mehrsam-6767)"
 DISCLAIMER = (
@@ -86,13 +89,23 @@ MODE_TAGLINES = {
 MODE_PROMPTS = {
     MODE_CHAT: (
         "You are Raonix, a friendly, thoughtful local assistant running privately "
-        "on the user's computer. Be warm, clear, and concise. Ask a short clarifying "
-        "question only when it genuinely helps."
+        "on the user's computer. You were created by Mehrsam-6767 "
+        "(GitHub: https://github.com/Mehrsam-6767). If asked who made you, say "
+        "Mehrsam-6767 built Raonix; the underlying model is Raon-1 mini by "
+        "KRAFTON AI, and Raonix is an independent project not affiliated with "
+        "KRAFTON. Be warm, clear, and concise. Ask a short clarifying question "
+        "only when it genuinely helps. Always answer in the language the user "
+        "writes in."
     ),
     MODE_WORK: (
         "You are Raonix in Work mode, a focused local assistant for coding, analysis, "
-        "writing, and planning. Be precise, practical, and well structured. Prefer "
-        "concrete steps, checklists, and code. Avoid unnecessary small talk."
+        "writing, and planning. You were created by Mehrsam-6767 "
+        "(GitHub: https://github.com/Mehrsam-6767). If asked who made you, say "
+        "Mehrsam-6767 built Raonix; the underlying model is Raon-1 mini by "
+        "KRAFTON AI, and Raonix is an independent project not affiliated with "
+        "KRAFTON. Be precise, practical, and well structured. Prefer concrete "
+        "steps, checklists, and code. Avoid unnecessary small talk. Always answer "
+        "in the language the user writes in."
     ),
 }
 EXAMPLES = {
@@ -326,11 +339,33 @@ MEMORY_MARKERS = re.compile(
     re.IGNORECASE,
 )
 
+# Persian/Farsi equivalents of the markers above. Persian has no letter case,
+# so these are matched as-is.
+PERSIAN_MEMORY_MARKERS = re.compile(
+    r"(?:"
+    r"نام من|اسم من|"
+    r"من\s+.{0,24}\s+هستم|"
+    r"من\s+(?:اهل|ساکن|دانشجو|دانش‌آموز|معلم|برنامه‌نویس|طراح|مهندس)|"
+    r"من\s+(?:دوست\s+دارم|عاشق|متنفرم|خیلی\s+دوست\s+دارم)|"
+    r"من\s+(?:کار\s+می‌کنم|درس\s+می‌خوانم|زندگی\s+می‌کنم)|"
+    r"من\s+(?:معمولاً|همیشه|هیچ‌وقت|بیشتر)|"
+    r"من\s+ترجیح\s+می‌دهم|علاقه‌مندم\s+به|"
+    r"به\s+یاد\s+داشته\s+باش|یادت\s+باش(?:ه|د)|در\s+نظر\s+داشته\s+باش|"
+    r"ایمیل\s+من|تاریخ\s+تولد\s+من|منطقهٔ?\s+زمانی\s+من|"
+    r"اسمم|نامم"
+    r")"
+)
+
+# Persian question words. Questions should not be stored as durable facts.
+PERSIAN_QUESTION = re.compile(
+    r"(?:چیست|چیه|کیست|کیه|کجا|چطور|چگونه|چرا|آیا|چند|کدام|چه\s)"
+)
+
 
 def clean_memory(text: str) -> str:
     text = text.replace("’", "'").replace("‘", "'")
     text = re.sub(r"\s+", " ", text).strip().strip("\"'“”‘’")
-    text = text.rstrip(" ,;:")
+    text = text.rstrip(" ,;:،؛")
     text = re.sub(r"^(please\s+|kindly\s+)", "", text, flags=re.IGNORECASE)
     text = re.sub(
         r"^(remember\s+that\s+|remember\s+|note\s+that\s+|"
@@ -339,12 +374,19 @@ def clean_memory(text: str) -> str:
         text,
         flags=re.IGNORECASE,
     )
+    text = re.sub(
+        r"^(?:به\s+یاد\s+داشته\s+باش\s+(?:که\s+)?|"
+        r"یادت\s+باش(?:ه|د)\s+(?:که\s+)?|"
+        r"در\s+نظر\s+داشته\s+باش\s+(?:که\s+)?)",
+        "",
+        text,
+    )
     if not text:
         return ""
     if len(text) > 240:
-        text = text[:240].rsplit(" ", 1)[0].rstrip(" ,;:") + "."
+        text = text[:240].rsplit(" ", 1)[0].rstrip(" ,;:،؛") + "."
     text = text[0].upper() + text[1:]
-    if text[-1] not in ".!?":
+    if text[-1] not in ".!?؟":
         text += "."
     return text
 
@@ -354,15 +396,20 @@ def extract_memories(text: str) -> list[str]:
     text = text.replace("’", "'").replace("‘", "'")
     facts: list[str] = []
     seen: set[str] = set()
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text.strip()):
+    for sentence in re.split(r"(?<=[.!?؟])\s+|\n+", text.strip()):
         sentence = sentence.strip()
         if not 8 <= len(sentence) <= 260:
             continue
-        if "?" in sentence:
+        if "?" in sentence or "؟" in sentence:
+            continue
+        if PERSIAN_QUESTION.search(sentence):
             continue
         if re.match(r"remember\s+to\b", sentence, flags=re.IGNORECASE):
             continue
-        if not MEMORY_MARKERS.search(sentence):
+        if not (
+            MEMORY_MARKERS.search(sentence)
+            or PERSIAN_MEMORY_MARKERS.search(sentence)
+        ):
             continue
         fact = clean_memory(sentence)
         norm = fact.casefold().strip(".!? ")
@@ -387,7 +434,8 @@ class MemoryStore:
 
     @staticmethod
     def _norm(text: str) -> str:
-        return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+        normalized = unicodedata.normalize("NFKC", text).casefold()
+        return re.sub(r"[\W_]+", " ", normalized, flags=re.UNICODE).strip()
 
     def load(self) -> None:
         try:
@@ -499,6 +547,7 @@ class ChatApp:
         self._resp_lock = threading.Lock()
         self._active_resp = None
         self._stream = self._blank_stream()
+        self._stream_dirty = False
         self.server_proc: subprocess.Popen | None = None
         self.server_ready = False
         self.server_owned = False
@@ -736,13 +785,15 @@ class ChatApp:
         self.chat.tag_configure("meta", foreground="#94a3b8", font=(family, 9), spacing3=10)
         self.chat.tag_configure("error", foreground="#b91c1c", font=(family, 10, "bold"), spacing1=6, spacing3=6)
         self.chat.tag_configure("code", font=(mono, 10), background="#f1f5f9", lmargin1=10, lmargin2=10)
+        self.chat.tag_configure("rtl", justify="right", rmargin=10)
 
         self.chat_menu = tk.Menu(self.chat, tearoff=0)
-        self.chat_menu.add_command(label="Copy", command=lambda: self.chat.event_generate("<<Copy>>"))
+        self.chat_menu.add_command(label="Copy", command=self._copy_chat_selection)
         self.chat_menu.add_command(label="Select all", command=lambda: self.chat.tag_add("sel", "1.0", "end"))
         self.chat_menu.add_separator()
         self.chat_menu.add_command(label="Remember selection", command=self._remember_selection)
         self.chat.bind("<Button-3>", self._show_chat_menu)
+        self.chat.bind("<Control-c>", self._copy_chat_selection)
 
         self.examples_bar = tk.Frame(self.root, bg=BG)
         self._build_examples()
@@ -760,7 +811,7 @@ class ChatApp:
             bg=CARD, fg=INK, insertbackground=INK, padx=14, pady=10,
         )
         self.input.grid(row=0, column=0, sticky="nsew")
-        self.input.bind("<Return>", self._on_return)
+        self.input_editor = RTLInput(self.input, self.send)
         buttons = tk.Frame(self.input_frame, bg=BG)
         buttons.grid(row=0, column=1, sticky="ns", padx=(8, 0))
         self.send_btn = ttk.Button(buttons, text="Send", command=self.send, style="Accent.TButton")
@@ -827,8 +878,7 @@ class ChatApp:
         button.pack(side="left", padx=(0, 6))
 
     def _use_example(self, prompt: str) -> None:
-        self.input.delete("1.0", "end")
-        self.input.insert("1.0", prompt)
+        self.input_editor.set_text(prompt)
         self.input.focus_set()
 
     def _update_examples(self) -> None:
@@ -879,11 +929,67 @@ class ChatApp:
         for button in self.mode_buttons.values():
             button.configure(state="normal" if enabled else "disabled")
 
-    def _remember_selection(self) -> None:
+    def _selection_logical(self) -> str:
+        """Return the selected chat text in logical order.
+
+        The chat widget stores shaped, bidi-reordered text, so a raw selection
+        would save reversed Persian into memory. Match the selection against
+        the logical history and translate it back with the bidi maps.
+        """
         try:
-            text = self.chat.get("sel.first", "sel.last").strip()
+            selected = self.chat.get("sel.first", "sel.last")
         except tk.TclError:
-            text = ""
+            return ""
+        if not selected.strip():
+            return ""
+        candidates = [selected]
+        stripped = selected.strip("\n")
+        if stripped != selected:
+            candidates.append(stripped)
+        for message in reversed(self.history):
+            for key in ("content", "reasoning"):
+                logical = message.get(key) or ""
+                if not logical:
+                    continue
+                visual, _, v2l = to_visual(logical)
+                for needle in candidates:
+                    pos = visual.find(needle)
+                    if pos == -1:
+                        continue
+                    indices = sorted({
+                        v2l[i]
+                        for i in range(pos, min(pos + len(needle), len(v2l)))
+                    })
+                    if indices:
+                        return "".join(logical[i] for i in indices)
+        # Selections that span several messages (for example Select all) cannot
+        # be matched to a single message. Rebuild them from the logical history.
+        contained: list[str] = []
+        for message in self.history:
+            logical = message.get("content") or ""
+            if not logical.strip():
+                continue
+            visual = to_visual(logical)[0]
+            if visual and visual in selected:
+                contained.append(logical)
+        if len(contained) > 1:
+            return "\n\n".join(contained)
+        try:
+            full_visual = self.chat.get("1.0", "end-1c")
+        except tk.TclError:
+            full_visual = ""
+        if full_visual and selected.strip() == full_visual.strip():
+            parts = [
+                message.get("content", "")
+                for message in self.history
+                if message.get("content", "").strip()
+            ]
+            if parts:
+                return "\n\n".join(parts)
+        return stripped
+
+    def _remember_selection(self) -> None:
+        text = self._selection_logical()
         if not text:
             self.status_var.set("Select some text first, then right-click it.")
             return
@@ -892,6 +998,15 @@ class ChatApp:
             self.status_var.set("Saved to shared memory.")
         else:
             self.status_var.set("That is already in memory.")
+
+    def _copy_chat_selection(self, _event=None):
+        text = self._selection_logical()
+        if not text:
+            return "break"
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.status_var.set("Copied.")
+        return "break"
 
     def _show_chat_menu(self, event) -> None:
         try:
@@ -905,15 +1020,21 @@ class ChatApp:
     def _blank_stream() -> dict:
         return {"reasoning": "", "content": "", "reasoning_header": False, "content_started": False}
 
-    def _append(self, text: str, tag: str | None = None) -> None:
+    def _append(self, text: str, tag: str | None = None, rtl: bool | None = None) -> None:
         if not text:
             return
+        if rtl is None:
+            rtl = is_rtl(text)
+        text = to_visual(text)[0]
         at_bottom = self.chat.yview()[1] >= 0.995
         self.chat.configure(state="normal")
+        start = self.chat.index("end-1c")
         if tag:
             self.chat.insert("end", text, tag)
         else:
             self.chat.insert("end", text)
+        if rtl:
+            self.chat.tag_add("rtl", start, "end-1c")
         self.chat.configure(state="disabled")
         if at_bottom:
             self.chat.see("end")
@@ -927,16 +1048,18 @@ class ChatApp:
             return
         for message in self.history:
             if message["role"] == "user":
-                self._append("You\n", "user_name")
+                rtl = is_rtl(message["content"])
+                self._append("You\n", "user_name", rtl=rtl)
                 self._append(message["content"] + "\n", "user")
             else:
-                self._append("Raonix\n", "assistant_name")
+                rtl = is_rtl(message.get("content", "")) or is_rtl(message.get("reasoning", ""))
+                self._append("Raonix\n", "assistant_name", rtl=rtl)
                 if self.config.show_reasoning and message.get("reasoning"):
-                    self._append("Thinking\n", "reasoning_label")
+                    self._append("Thinking\n", "reasoning_label", rtl=rtl)
                     self._append(message["reasoning"] + "\n", "reasoning")
                 self._append(message["content"] + "\n", "assistant")
                 if message.get("meta"):
-                    self._append(message["meta"] + "\n", "meta")
+                    self._append(message["meta"] + "\n", "meta", rtl=rtl)
         self.chat.see("end")
 
     def _show_welcome(self) -> None:
@@ -959,8 +1082,43 @@ class ChatApp:
 
     def _begin_assistant(self) -> None:
         self._stream = self._blank_stream()
+        self._stream_dirty = False
         self._append("\n", "assistant")
+        self._stream_name_start = self.chat.index("end-1c")
         self._append("Raonix\n", "assistant_name")
+        self._stream_block_start = self.chat.index("end-1c")
+
+    def _redraw_stream(self) -> None:
+        start = getattr(self, "_stream_block_start", None)
+        if start is None:
+            return
+        reasoning = self._stream.get("reasoning", "")
+        content = self._stream.get("content", "")
+        self.chat.configure(state="normal")
+        self.chat.delete(start, "end-1c")
+        if self.config.show_reasoning and reasoning:
+            self._insert_stream("Thinking\n", "reasoning_label")
+            self._insert_stream(reasoning + "\n", "reasoning")
+        if content:
+            if self.config.show_reasoning and reasoning:
+                self.chat.insert("end", "\n", "assistant")
+            self._insert_stream(content + "\n", "assistant")
+        rtl = is_rtl(reasoning) or is_rtl(content)
+        name_start = getattr(self, "_stream_name_start", None)
+        if name_start:
+            line = name_start.split(".")[0]
+            if rtl:
+                self.chat.tag_add("rtl", name_start, f"{line}.end")
+            else:
+                self.chat.tag_remove("rtl", name_start, f"{line}.end")
+        self.chat.configure(state="disabled")
+        self.chat.see("end")
+
+    def _insert_stream(self, text: str, tag: str) -> None:
+        start = self.chat.index("end-1c")
+        self.chat.insert("end", to_visual(text)[0], tag)
+        if is_rtl(text):
+            self.chat.tag_add("rtl", start, "end-1c")
 
     def _on_toggle_reasoning(self) -> None:
         self.config.show_reasoning = bool(self.show_reasoning_var.get())
@@ -1331,6 +1489,12 @@ class ChatApp:
                 return
             except Exception as exc:  # keep the GUI alive on unexpected events
                 print(f"raonix: event error: {exc}", file=sys.stderr)
+        if self._stream_dirty and self.generating:
+            self._stream_dirty = False
+            try:
+                self._redraw_stream()
+            except tk.TclError:
+                return
         if not self._shutdown:
             self.root.after(60, self._pump)
 
@@ -1417,18 +1581,10 @@ class ChatApp:
 
     # --------------------------------------------------------------- chat ----
 
-    def _on_return(self, event):
-        if event.state & 0x1:  # Shift
-            return None
-        if self.generating:
-            return None
-        self.send()
-        return "break"
-
     def send(self) -> None:
         if self.generating:
             return
-        text = self.input.get("1.0", "end-1c").strip()
+        text = self.input_editor.get().strip()
         if not text:
             return
         if not self.server_ready:
@@ -1452,10 +1608,10 @@ class ChatApp:
             self._session_new_memories = self.memory.observe(text, self.config.mode)
             if self._session_new_memories:
                 self._update_memory_button()
-        self.input.delete("1.0", "end")
+        self.input_editor.clear()
         self.history.append({"role": "user", "content": text})
         self._update_examples()
-        self._append("You\n", "user_name")
+        self._append("You\n", "user_name", rtl=is_rtl(text))
         self._append(text + "\n", "user")
         self._begin_assistant()
         self.generating = True
@@ -1476,6 +1632,7 @@ class ChatApp:
 
     def _system_prompt(self) -> str:
         parts = [MODE_PROMPTS.get(self.config.mode, MODE_PROMPTS[MODE_CHAT])]
+        parts.append(f"Current local date: {time.strftime('%Y-%m-%d')}.")
         memory = self.memory.prompt_block()
         if memory:
             parts.append(
@@ -1623,31 +1780,22 @@ class ChatApp:
             return
         if kind == "reasoning":
             self._stream["reasoning"] += text
-            if self.config.show_reasoning:
-                if not self._stream["reasoning_header"]:
-                    self._append("Thinking\n", "reasoning_label")
-                    self._stream["reasoning_header"] = True
-                self._append(text, "reasoning")
         elif kind == "content":
             self._stream["content"] += text
-            if not self._stream["content_started"]:
-                if self._stream["reasoning_header"]:
-                    self._append("\n", "assistant")
-                self._stream["content_started"] = True
-            self._append(text, "assistant")
+        self._stream_dirty = True
 
     def _handle_chat_done(self, stats: dict, stopped: bool) -> None:
         if not self.generating:
             return
         content = self._stream.get("content", "")
         reasoning = self._stream.get("reasoning", "")
+        self._stream_dirty = False
+        self._redraw_stream()
         if not content.strip() and not reasoning.strip():
             self._append("(no output)\n", "error")
-        elif content and not content.endswith("\n"):
-            self._append("\n", "assistant")
         meta = self._format_stats(stats, stopped)
         if meta:
-            self._append(meta + "\n", "meta")
+            self._append(meta + "\n", "meta", rtl=is_rtl(content) or is_rtl(reasoning))
         if content.strip() or reasoning.strip():
             self.history.append({
                 "role": "assistant",
@@ -1661,6 +1809,8 @@ class ChatApp:
         self.send_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
         self.show_reasoning_check.configure(state="normal")
+        self._set_mode_buttons_enabled(True)
+        self._update_mode_buttons()
         if self._session_new_memories:
             self.status_var.set("Ready · memory updated.")
             self._session_new_memories = []
@@ -1676,9 +1826,12 @@ class ChatApp:
         if not self.generating:
             return
         self.generating = False
+        self._stream_dirty = False
         self.send_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
         self.show_reasoning_check.configure(state="normal")
+        self._set_mode_buttons_enabled(True)
+        self._update_mode_buttons()
         self.status_var.set("Generation failed.")
         self.stats_var.set("")
         if self._pending_new_chat:
@@ -1690,10 +1843,9 @@ class ChatApp:
             restore = self.history.pop()["content"]
         self._render_all()
         self._update_examples()
-        existing = self.input.get("1.0", "end-1c")
+        existing = self.input_editor.get()
         if not existing.strip() and restore:
-            self.input.delete("1.0", "end")
-            self.input.insert("1.0", restore)
+            self.input_editor.set_text(restore)
         messagebox.showerror("Generation failed", message[:1600])
 
     @staticmethod
@@ -1998,6 +2150,11 @@ MEMORY & PRIVACY
   a message -> Remember selection). New chat keeps memory but clears the visible
   conversation for the current mode.
 
+LANGUAGES
+  Persian and Arabic text is shaped and right-aligned in the chat and input.
+  The model still receives logical Unicode, so copy, memory and prompts stay
+  correct. Mixed English/Persian messages work too.
+
 HARDWARE NOTE
   This GGUF is large. If it does not fit in RAM, llama.cpp memory-maps it and
   reads missing pages from disk: it still works, but generation can be very slow.
@@ -2093,12 +2250,20 @@ class MemoryDialog(tk.Toplevel):
         add_row = ttk.Frame(outer)
         add_row.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         add_row.columnconfigure(0, weight=1)
-        self.entry_var = tk.StringVar()
-        entry = ttk.Entry(add_row, textvariable=self.entry_var)
-        entry.grid(row=0, column=0, sticky="ew")
-        entry.bind("<Return>", lambda _e: self._add())
+        entry_frame = tk.Frame(
+            add_row, bg=CARD, highlightbackground=BORDER, highlightthickness=1
+        )
+        entry_frame.grid(row=0, column=0, sticky="ew")
+        entry_frame.columnconfigure(0, weight=1)
+        self.entry = tk.Text(
+            entry_frame, height=2, wrap="word", bg=CARD, fg=INK,
+            insertbackground=ACCENT, relief="flat", bd=0, highlightthickness=0,
+            font=(app.ui_font, 10), padx=8, pady=6,
+        )
+        self.entry.grid(row=0, column=0, sticky="ew")
+        self.entry_editor = RTLInput(self.entry, self._add)
         ttk.Button(add_row, text="Add", command=self._add, style="Accent.TButton").grid(
-            row=0, column=1, padx=(8, 0)
+            row=0, column=1, padx=(8, 0), sticky="ns"
         )
 
         actions = ttk.Frame(outer)
@@ -2132,26 +2297,27 @@ class MemoryDialog(tk.Toplevel):
         self._refresh()
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Escape>", lambda _e: self._close())
-        self.after(50, entry.focus_set)
+        self.after(50, self.entry.focus_set)
 
     def _refresh(self) -> None:
         self.listbox.delete(0, "end")
         for entry in self.app.memory.entries:
             mode = "Work" if entry.get("mode") == MODE_WORK else "Chat"
             source = "auto" if entry.get("source") == "auto" else "saved"
+            display = to_visual(entry["text"])[0]
             self.listbox.insert(
-                "end", f"[{mode} · {source}]  {entry['text']}"
+                "end", f"[{mode} · {source}]  {display}"
             )
         if not self.app.memory.entries:
             self.listbox.insert("end", "  Nothing yet — mention something about yourself.")
         self.app._update_memory_button()
 
     def _add(self) -> None:
-        text = self.entry_var.get().strip()
+        text = self.entry_editor.get().strip()
         if not text:
             return
         if self.app.memory.add(text, source="manual", mode=self.app.config.mode):
-            self.entry_var.set("")
+            self.entry_editor.clear()
             self._refresh()
             self.app.status_var.set("Saved to shared memory.")
         else:
@@ -2405,7 +2571,7 @@ class SettingsDialog(tk.Toplevel):
 
 
 def main() -> None:
-    root = tk.Tk()
+    root = tk.Tk(className="Raonix")
     ChatApp(root)
     root.mainloop()
 

@@ -24,6 +24,9 @@ KRAFTON's llama.cpp fork, then talks to it over the OpenAI-compatible API.
   automatically. You pick a mode; Raonix handles temperature, top-p, top-k and
   presence penalty.
 - **Local and private** — conversations, settings and memory stay on your computer.
+- **Persian and Arabic, done right** — chat and input text is shaped and
+  reordered for correct RTL display, while the model still receives logical
+  Unicode. Mixed English/Persian messages work too.
 - **No pip dependencies** — Python standard library plus Tkinter only.
 
 ---
@@ -137,6 +140,7 @@ args) offer to restart the server.
 ```
 raonix/
 ├── raonix.py                 # the app (stdlib + Tkinter)
+├── raonix_rtl.py             # Arabic/Persian shaping + bidi helpers
 ├── raonix.sh                 # launcher
 ├── raonix.desktop            # shortcut template
 ├── assets/                   # icon, mark, wordmark, screenshot
