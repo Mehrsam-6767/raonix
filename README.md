@@ -3,8 +3,23 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Mehrsam-6767/raonix/actions/workflows/ci.yml"><img src="https://github.com/Mehrsam-6767/raonix/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Mehrsam-6767/raonix/releases/latest"><img src="https://img.shields.io/github/v/release/Mehrsam-6767/raonix?color=0f766e" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f766e.svg" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-0f766e" alt="Platforms">
+</p>
+
+<p align="center">
   <strong>A private, local AI workspace for your desktop.</strong><br>
   Chat and Work modes. Shared memory. Six reasoning levels. No cloud, no account, no data leaving your machine.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Mehrsam-6767/raonix/releases/latest"><strong>Download the latest release</strong></a>
+  ·
+  <a href="#quick-start">Build from source</a>
+  ·
+  <a href="#modes">Modes</a>
 </p>
 
 <p align="center">
