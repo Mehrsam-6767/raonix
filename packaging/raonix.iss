@@ -10,7 +10,7 @@
 #define MyAppExeName "Raonix.exe"
 
 [Setup]
-AppId={{8F2B6C1E-4A57-4E4D-9C1B-RAONIX000001}
+AppId={{8F2B6C1E-4A57-4E4D-9C1B-4D2A0C7E5F31}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
