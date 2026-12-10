@@ -71,6 +71,12 @@ On Debian/Ubuntu:
 sudo apt install python3 python3-tk git cmake build-essential curl
 ```
 
+For GPU offload on integrated Intel/AMD graphics, also install OpenCL:
+
+```bash
+sudo apt install ocl-icd-libopencl1-dev pocl-opencl-icd
+```
+
 ### Install
 
 Prebuilt desktop installers are attached to the
@@ -233,10 +239,10 @@ Useful defaults:
 
 | Setting | Default |
 | --- | --- |
-| Context window | `24000` tokens |
-| Max answer tokens | `4096` (includes thinking) |
+| Context window | `64000` tokens |
+| Max answer tokens | `4000` (Chat) / `64000` (Work) |
 | Threads | `8` |
-| GPU layers | `0` |
+| GPU layers | `999` (offload everything to GPU) |
 | Host / port | `127.0.0.1:8099` |
 | Sampling | temperature `1.0`, top-p `0.95`, top-k `20` (automatic) |
 
@@ -284,7 +290,11 @@ Manual build:
 ```bash
 git clone --branch raon-1-mini --depth 1 https://github.com/krafton-ai/llama.cpp
 cd llama.cpp
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF
+# macOS (Apple/Intel Mac GPU):
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_METAL=ON
+# Linux/Windows (Intel/AMD integrated GPU):
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_OPENCL=ON
+# Or use ./scripts/build-server.sh which picks the backend for your platform.
 cmake --build build -j --target llama-server
 ```
 
@@ -306,11 +316,24 @@ can choose the binary in **Settings**.
 
 ## Hardware notes
 
+### GPU offload (integrated Intel/AMD/Apple GPUs supported)
+
+`llama-server` is built with a GPU backend matched to your platform:
+
+- **macOS** — Metal (`-DLLAMA_METAL=ON`), works on Apple Silicon and Intel Macs
+- **Linux** — OpenCL (`-DLLAMA_OPENCL=ON`), works on Intel and AMD integrated GPUs
+- **Windows** — OpenCL (`-DLLAMA_OPENCL=ON`), works on Intel and AMD integrated GPUs
+
+Raonix always passes `-ngl 999` (offload every layer to the GPU), so the server
+uses your integrated GPU automatically when it is built with the matching backend.
+No CUDA or NVIDIA card is required — the app falls back to CPU if no GPU backend
+is present, and the status bar shows which backend is active once the server is
+ready (`GPU: OpenCL (Intel/AMD integrated GPU)`, `GPU: Metal (Apple/Intel Mac GPU)`, etc.).
+
 The default IQ4_XS model is 16.2 GB. On machines with less RAM, llama.cpp
 memory-maps it and reads missing pages from disk: it works, but generation is
-slow. A Q2/IQ2 quant (~11 GB) fits in RAM and is faster. There is no GPU
-requirement; GPU offload is available through **Settings → GPU layers** when the
-server is built with CUDA/Vulkan support.
+slow. A Q2/IQ2 quant (~11 GB) fits in RAM and is faster. GPU offload dramatically
+improves generation speed on integrated graphics.
 
 ## Privacy
 

@@ -812,6 +812,7 @@ class ChatApp:
         self._stopping = False
         self.server_log: deque[str] = deque(maxlen=4000)
         self.last_server_error: str | None = None
+        self.gpu_backend: str | None = None
         self.log_window: tk.Toplevel | None = None
         self.memory_window: tk.Toplevel | None = None
         self.log_text: tk.Text | None = None
@@ -916,6 +917,9 @@ class ChatApp:
         self.server_detail_var = tk.StringVar(value="")
         tk.Label(status_row, textvariable=self.server_detail_var, bg=BG, fg=MUTED,
                  font=(family, 8)).pack(side="left", padx=(8, 0))
+        self.gpu_var = tk.StringVar(value="")
+        tk.Label(status_row, textvariable=self.gpu_var, bg=BG, fg=ACCENT,
+                 font=(family, 8, "bold")).pack(side="left", padx=(8, 0))
 
         right = tk.Frame(header, bg=BG)
         right.pack(side="right")
@@ -2065,6 +2069,8 @@ class ChatApp:
             except OSError:
                 pass
         self.server_owned = False
+        self.gpu_backend = None
+        self.gpu_var.set("")
         if owned:
             self._set_server_state("stopped", "server stopped")
             if not quiet:
@@ -2187,6 +2193,19 @@ class ChatApp:
             low = line.lower()
             if "error" in low or "failed" in low or "unknown model architecture" in low:
                 self.last_server_error = line
+            # Detect which GPU backend the server was compiled with so we can
+            # tell the user whether their integrated GPU is being used.
+            if self.gpu_backend is None:
+                for token, label in (
+                    ("metal", "Metal (Apple/Intel Mac GPU)"),
+                    ("opencl", "OpenCL (Intel/AMD integrated GPU)"),
+                    ("sycl", "SYCL (Intel GPU)"),
+                    ("hip", "HIP (AMD GPU)"),
+                    ("cuda", "CUDA (NVIDIA GPU)"),
+                ):
+                    if token in low:
+                        self.gpu_backend = label
+                        break
         elif kind == "server_ready":
             if not self._want_server:
                 return
@@ -2195,6 +2214,8 @@ class ChatApp:
             self.server_owned = owned
             detail = "local model" if owned else "existing server"
             self._set_server_state("ready", detail)
+            if self.gpu_backend:
+                self.gpu_var.set(f"GPU: {self.gpu_backend}")
             self.start_btn.configure(text="Stop server")
             self.status_var.set("Ready. Type a message.")
             self.input.focus_set()
@@ -2205,6 +2226,8 @@ class ChatApp:
             self._want_server = False
             self.server_proc = None
             self.server_ready = False
+            self.gpu_backend = None
+            self.gpu_var.set("")
             self._set_server_state("error", f"exited ({code})")
             self.start_btn.configure(text="Start server")
             self.status_var.set("Server exited unexpectedly — see Server log.")

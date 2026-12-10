@@ -16,12 +16,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install OpenCL dev files (Intel/AMD integrated GPU support)
+        run: sudo apt-get update && sudo apt-get install -y ocl-icd-libopencl1-dev pocl-opencl-icd
       - name: Cache llama-server
         uses: actions/cache@v4
         with:
           path: runtime/llama.cpp
-          key: llama-server-linux-raon-1-mini-v3
-      - name: Build llama-server
+          key: llama-server-linux-opencl-v1
+      - name: Build llama-server (OpenCL)
+        env:
+          RAONIX_GPU_BACKEND: opencl
         run: |
           chmod +x scripts/build-server.sh
           ./scripts/build-server.sh
@@ -47,8 +51,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runtime/llama.cpp
-          key: llama-server-macos-raon-1-mini-v3
-      - name: Build llama-server
+          key: llama-server-macos-metal-v1
+      - name: Build llama-server (Metal for Apple/Intel Mac GPU)
+        env:
+          RAONIX_GPU_BACKEND: metal
         run: |
           chmod +x scripts/build-server.sh
           ./scripts/build-server.sh
@@ -70,23 +76,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Cache llama-server
-        uses: actions/cache@v4
-        with:
-          path: runtime/llama.cpp
-          key: llama-server-windows-raon-1-mini-v3
+      - name: Install OpenCL (Intel/AMD integrated GPU support)
+        run: choco install intel-opencl-sdk --no-progress -y
       - uses: ilammy/msvc-dev-cmd@v1
-      - name: Build llama-server
+      - name: Build llama-server (OpenCL)
         shell: pwsh
+        env:
+          RAONIX_GPU_BACKEND: opencl
         run: |
           if (!(Test-Path "runtime/llama.cpp/.git")) {
             New-Item -ItemType Directory -Force runtime | Out-Null
             git clone --branch raon-1-mini --depth 1 https://github.com/krafton-ai/llama.cpp runtime/llama.cpp
           }
-          cmake -S runtime/llama.cpp -B runtime/llama.cpp/build -G Ninja `
-            -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF `
-            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON
-          cmake --build runtime/llama.cpp/build --config Release --target llama-server --parallel
+          $env:RAONIX_GPU_BACKEND="opencl"
+          & ./scripts/build-server.sh
           New-Item -ItemType Directory -Force runtime/bin | Out-Null
           Copy-Item runtime/llama.cpp/build/bin/*.exe runtime/bin/ -Force
           Copy-Item runtime/llama.cpp/build/bin/*.dll runtime/bin/ -Force -ErrorAction SilentlyContinue
@@ -114,7 +117,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.2.0' }}
           generate_release_notes: true
           files: |
             artifacts/**/*.deb

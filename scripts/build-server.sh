@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Clone and build llama-server from KRAFTON's llama.cpp fork (raon-1-mini).
+# Builds with a GPU backend matched to the host platform so integrated
+# Intel/AMD (OpenCL) and Apple (Metal) GPUs are used automatically.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -7,16 +9,31 @@ SRC="$ROOT/runtime/llama.cpp"
 FORK_URL="https://github.com/krafton-ai/llama.cpp"
 FORK_BRANCH="raon-1-mini"
 
+OS_NAME="$(uname -s)"
+
 for tool in git cmake; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "$tool is required. On Debian/Ubuntu: sudo apt install $tool build-essential" >&2
+    echo "$tool is required." >&2
     exit 1
   fi
 done
 if ! command -v c++ >/dev/null 2>&1 && ! command -v g++ >/dev/null 2>&1; then
-  echo "A C++ compiler is required. Try: sudo apt install build-essential" >&2
+  echo "A C++ compiler is required." >&2
   exit 1
 fi
+
+# Pick a GPU backend matched to the platform. llama-server auto-detects the
+# integrated GPU at runtime when built with the matching backend and launched
+# with -ngl > 0 (Raonix always passes -ngl 999).
+GPU_BACKEND="${RAONIX_GPU_BACKEND:-}"
+if [[ -z "$GPU_BACKEND" ]]; then
+  case "$OS_NAME" in
+    Darwin)   GPU_BACKEND="metal" ;;
+    Linux)    GPU_BACKEND="opencl" ;;
+    *)        GPU_BACKEND="opencl" ;;
+  esac
+fi
+echo "GPU backend: $GPU_BACKEND (host: $OS_NAME)"
 
 if [[ "${1:-}" == "--clean" && -d "$SRC" ]]; then
   rm -rf "$SRC"
@@ -31,21 +48,28 @@ else
 fi
 
 echo "Configuring..."
+CMAKE_ARGS=(
+  -S "$SRC" -B "$SRC/build"
+  -DCMAKE_BUILD_TYPE=Release
+  -DLLAMA_CURL=OFF
+  -DLLAMA_BUILD_TESTS=OFF
+  -DLLAMA_BUILD_EXAMPLES=OFF
+  -DLLAMA_BUILD_SERVER=ON
+)
+case "$GPU_BACKEND" in
+  metal)   CMAKE_ARGS+=(-DGGML_METAL=ON) ;;
+  opencl)  CMAKE_ARGS+=(-DGGML_OPENCL=ON) ;;
+  sycl)    CMAKE_ARGS+=(-DGGML_SYCL=ON) ;;
+  hip)     CMAKE_ARGS+=(-DGGML_HIP=ON) ;;
+  cuda)    CMAKE_ARGS+=(-DGGML_CUDA=ON) ;;
+  none|*)  : ;;  # CPU-only build
+esac
+
 if [[ -n "${RAONIX_CMAKE_GENERATOR:-}" ]]; then
-  cmake -S "$SRC" -B "$SRC/build" -G "$RAONIX_CMAKE_GENERATOR" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DLLAMA_CURL=OFF \
-    -DLLAMA_BUILD_TESTS=OFF \
-    -DLLAMA_BUILD_EXAMPLES=OFF \
-    -DLLAMA_BUILD_SERVER=ON
-else
-  cmake -S "$SRC" -B "$SRC/build" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DLLAMA_CURL=OFF \
-    -DLLAMA_BUILD_TESTS=OFF \
-    -DLLAMA_BUILD_EXAMPLES=OFF \
-    -DLLAMA_BUILD_SERVER=ON
+  CMAKE_ARGS=(-G "$RAONIX_CMAKE_GENERATOR" "${CMAKE_ARGS[@]}")
 fi
+
+cmake "${CMAKE_ARGS[@]}"
 
 echo "Building llama-server (this can take several minutes)..."
 JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
