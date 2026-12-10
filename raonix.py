@@ -58,7 +58,7 @@ from raonix_download import AVAILABLE_MODELS, DEFAULT_MODEL, download_model
 
 APP_NAME = "Raonix"
 APP_TITLE = "Raonix"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 APP_TAGLINE = "Local AI workspace"
 COPYRIGHT = "Copyright (c) 2026 Mehrsam Jafarian (GitHub: Mehrsam-6767)"
 DISCLAIMER = (
