@@ -73,8 +73,9 @@ configure_build() {
   cmake "${args[@]}"
 }
 
-# Try the requested GPU backend; if it fails (e.g. OpenCL headers missing on
-# Windows), fall back to a CPU-only build so the release still ships.
+# Try the requested GPU backend; if anything fails (configure or build,
+# e.g. OpenCL headers missing on Windows), fall back to a CPU-only build
+# so the release still ships.
 GPU_BACKEND="${RAONIX_GPU_BACKEND:-}"
 if [[ -z "$GPU_BACKEND" ]]; then
   case "$OS_NAME" in
@@ -97,20 +98,24 @@ else
   echo "Using existing checkout: $SRC"
 fi
 
-if ! configure_build "$GPU_BACKEND"; then
-  echo "WARNING: GPU backend '$GPU_BACKEND' not available (missing headers/libs)."
+build_with_backend() {
+  local backend="$1"
+  configure_build "$backend" || return 1
+  echo "Building llama-server with $backend backend (this can take several minutes)..."
+  JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  cmake --build "$SRC/build" -j "$JOBS" --target llama-server || return 1
+}
+
+if ! build_with_backend "$GPU_BACKEND"; then
+  echo "WARNING: GPU backend '$GPU_BACKEND' failed to build."
   echo "Falling back to a CPU-only build. The app still works on CPU."
   rm -rf "$SRC/build"
-  if ! configure_build "none"; then
-    echo "CPU-only cmake configure also failed." >&2
+  if ! build_with_backend "none"; then
+    echo "CPU-only build also failed." >&2
     exit 1
   fi
   GPU_BACKEND="none"
 fi
-
-echo "Building llama-server (this can take several minutes)..."
-JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
-cmake --build "$SRC/build" -j "$JOBS" --target llama-server
 
 BIN="$SRC/build/bin/llama-server"
 if [[ ! -x "$BIN" && -x "$SRC/build/bin/llama-server.exe" ]]; then
