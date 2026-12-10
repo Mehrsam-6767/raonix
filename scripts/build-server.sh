@@ -48,28 +48,65 @@ else
 fi
 
 echo "Configuring..."
-CMAKE_ARGS=(
-  -S "$SRC" -B "$SRC/build"
-  -DCMAKE_BUILD_TYPE=Release
-  -DLLAMA_CURL=OFF
-  -DLLAMA_BUILD_TESTS=OFF
-  -DLLAMA_BUILD_EXAMPLES=OFF
-  -DLLAMA_BUILD_SERVER=ON
-)
-case "$GPU_BACKEND" in
-  metal)   CMAKE_ARGS+=(-DGGML_METAL=ON) ;;
-  opencl)  CMAKE_ARGS+=(-DGGML_OPENCL=ON) ;;
-  sycl)    CMAKE_ARGS+=(-DGGML_SYCL=ON) ;;
-  hip)     CMAKE_ARGS+=(-DGGML_HIP=ON) ;;
-  cuda)    CMAKE_ARGS+=(-DGGML_CUDA=ON) ;;
-  none|*)  : ;;  # CPU-only build
-esac
 
-if [[ -n "${RAONIX_CMAKE_GENERATOR:-}" ]]; then
-  CMAKE_ARGS=(-G "$RAONIX_CMAKE_GENERATOR" "${CMAKE_ARGS[@]}")
+configure_build() {
+  local backend="$1"
+  local args=(
+    -S "$SRC" -B "$SRC/build"
+    -DCMAKE_BUILD_TYPE=Release
+    -DLLAMA_CURL=OFF
+    -DLLAMA_BUILD_TESTS=OFF
+    -DLLAMA_BUILD_EXAMPLES=OFF
+    -DLLAMA_BUILD_SERVER=ON
+  )
+  case "$backend" in
+    metal)   args+=(-DGGML_METAL=ON) ;;
+    opencl)  args+=(-DGGML_OPENCL=ON) ;;
+    sycl)    args+=(-DGGML_SYCL=ON) ;;
+    hip)     args+=(-DGGML_HIP=ON) ;;
+    cuda)    args+=(-DGGML_CUDA=ON) ;;
+    none|*)  : ;;
+  esac
+  if [[ -n "${RAONIX_CMAKE_GENERATOR:-}" ]]; then
+    args=(-G "$RAONIX_CMAKE_GENERATOR" "${args[@]}")
+  fi
+  cmake "${args[@]}"
+}
+
+# Try the requested GPU backend; if it fails (e.g. OpenCL headers missing on
+# Windows), fall back to a CPU-only build so the release still ships.
+GPU_BACKEND="${RAONIX_GPU_BACKEND:-}"
+if [[ -z "$GPU_BACKEND" ]]; then
+  case "$OS_NAME" in
+    Darwin)   GPU_BACKEND="metal" ;;
+    Linux)    GPU_BACKEND="opencl" ;;
+    *)        GPU_BACKEND="opencl" ;;
+  esac
+fi
+echo "GPU backend: $GPU_BACKEND (host: $OS_NAME)"
+
+if [[ "${1:-}" == "--clean" && -d "$SRC" ]]; then
+  rm -rf "$SRC"
 fi
 
-cmake "${CMAKE_ARGS[@]}"
+if [[ ! -d "$SRC/.git" ]]; then
+  mkdir -p "$ROOT/runtime"
+  echo "Cloning KRAFTON llama.cpp ($FORK_BRANCH, shallow)..."
+  git clone --branch "$FORK_BRANCH" --depth 1 "$FORK_URL" "$SRC"
+else
+  echo "Using existing checkout: $SRC"
+fi
+
+if ! configure_build "$GPU_BACKEND"; then
+  echo "WARNING: GPU backend '$GPU_BACKEND' not available (missing headers/libs)."
+  echo "Falling back to a CPU-only build. The app still works on CPU."
+  rm -rf "$SRC/build"
+  if ! configure_build "none"; then
+    echo "CPU-only cmake configure also failed." >&2
+    exit 1
+  fi
+  GPU_BACKEND="none"
+fi
 
 echo "Building llama-server (this can take several minutes)..."
 JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"

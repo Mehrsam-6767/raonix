@@ -89,7 +89,6 @@ jobs:
             New-Item -ItemType Directory -Force runtime | Out-Null
             git clone --branch raon-1-mini --depth 1 https://github.com/krafton-ai/llama.cpp runtime/llama.cpp
           }
-          $env:RAONIX_GPU_BACKEND="opencl"
           & ./scripts/build-server.sh
           New-Item -ItemType Directory -Force runtime/bin | Out-Null
           Copy-Item runtime/llama.cpp/build/bin/*.exe runtime/bin/ -Force
