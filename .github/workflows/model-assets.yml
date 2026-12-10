@@ -1,0 +1,55 @@
+name: Model assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach the split model to"
+        required: true
+        default: "v1.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  upload-model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The standard runner has ~14 GB free; the model plus its parts need ~32 GB.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Show free space
+        run: df -h /
+
+      - name: Download the verified GGUF
+        run: |
+          chmod +x scripts/download-model.sh
+          ./scripts/download-model.sh
+
+      - name: Split into release-sized parts
+        run: |
+          chmod +x scripts/split-model.sh
+          ./scripts/split-model.sh
+          # The parts are all that is needed from here on.
+          rm -f models/raon-1-mini-IQ4_XS.gguf
+
+      - name: Upload parts to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.tag }}" \
+            dist/model-parts/*.part \
+            dist/model-parts/SHA256SUMS \
+            dist/model-parts/MODEL.sha256 \
+            --clobber
