@@ -31,16 +31,21 @@ else
 fi
 
 echo "Configuring..."
-GEN_ARGS=()
 if [[ -n "${RAONIX_CMAKE_GENERATOR:-}" ]]; then
-  GEN_ARGS=(-G "$RAONIX_CMAKE_GENERATOR")
+  cmake -S "$SRC" -B "$SRC/build" -G "$RAONIX_CMAKE_GENERATOR" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DLLAMA_CURL=OFF \
+    -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DLLAMA_BUILD_SERVER=ON
+else
+  cmake -S "$SRC" -B "$SRC/build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DLLAMA_CURL=OFF \
+    -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DLLAMA_BUILD_SERVER=ON
 fi
-cmake -S "$SRC" -B "$SRC/build" "${GEN_ARGS[@]}" \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DLLAMA_CURL=OFF \
-  -DLLAMA_BUILD_TESTS=OFF \
-  -DLLAMA_BUILD_EXAMPLES=OFF \
-  -DLLAMA_BUILD_SERVER=ON
 
 echo "Building llama-server (this can take several minutes)..."
 JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"

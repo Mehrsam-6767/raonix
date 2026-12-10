@@ -20,7 +20,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runtime/llama.cpp
-          key: llama-server-linux-raon-1-mini-v2
+          key: llama-server-linux-raon-1-mini-v3
       - name: Build llama-server
         run: |
           chmod +x scripts/build-server.sh
@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runtime/llama.cpp
-          key: llama-server-macos-raon-1-mini-v2
+          key: llama-server-macos-raon-1-mini-v3
       - name: Build llama-server
         run: |
           chmod +x scripts/build-server.sh
@@ -64,7 +64,7 @@ jobs:
           path: dist/*.dmg
 
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -74,7 +74,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runtime/llama.cpp
-          key: llama-server-windows-raon-1-mini-v2
+          key: llama-server-windows-raon-1-mini-v3
+      - uses: ilammy/msvc-dev-cmd@v1
       - name: Build llama-server
         shell: pwsh
         run: |
@@ -82,13 +83,13 @@ jobs:
             New-Item -ItemType Directory -Force runtime | Out-Null
             git clone --branch raon-1-mini --depth 1 https://github.com/krafton-ai/llama.cpp runtime/llama.cpp
           }
-          cmake -S runtime/llama.cpp -B runtime/llama.cpp/build -G "Visual Studio 17 2022" -A x64 `
+          cmake -S runtime/llama.cpp -B runtime/llama.cpp/build -G Ninja `
             -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF `
             -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON
           cmake --build runtime/llama.cpp/build --config Release --target llama-server --parallel
           New-Item -ItemType Directory -Force runtime/bin | Out-Null
-          Copy-Item runtime/llama.cpp/build/bin/Release/*.exe runtime/bin/ -Force
-          Copy-Item runtime/llama.cpp/build/bin/Release/*.dll runtime/bin/ -Force -ErrorAction SilentlyContinue
+          Copy-Item runtime/llama.cpp/build/bin/*.exe runtime/bin/ -Force
+          Copy-Item runtime/llama.cpp/build/bin/*.dll runtime/bin/ -Force -ErrorAction SilentlyContinue
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
       - name: Build installer
