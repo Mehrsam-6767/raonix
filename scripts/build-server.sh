@@ -31,7 +31,11 @@ else
 fi
 
 echo "Configuring..."
-cmake -B "$SRC/build" \
+GEN_ARGS=()
+if [[ -n "${RAONIX_CMAKE_GENERATOR:-}" ]]; then
+  GEN_ARGS=(-G "$RAONIX_CMAKE_GENERATOR")
+fi
+cmake -B "$SRC/build" "${GEN_ARGS[@]}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DLLAMA_CURL=OFF \
   -DLLAMA_BUILD_TESTS=OFF \
@@ -39,11 +43,18 @@ cmake -B "$SRC/build" \
   -DLLAMA_BUILD_SERVER=ON
 
 echo "Building llama-server (this can take several minutes)..."
-cmake --build "$SRC/build" -j "$(nproc 2>/dev/null || echo 4)" --target llama-server
+JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+cmake --build "$SRC/build" -j "$JOBS" --target llama-server
 
 BIN="$SRC/build/bin/llama-server"
+if [[ ! -x "$BIN" && -x "$SRC/build/bin/llama-server.exe" ]]; then
+  BIN="$SRC/build/bin/llama-server.exe"
+fi
+if [[ ! -x "$BIN" && -x "$SRC/build/bin/Release/llama-server.exe" ]]; then
+  BIN="$SRC/build/bin/Release/llama-server.exe"
+fi
 if [[ ! -x "$BIN" ]]; then
-  echo "Build finished but $BIN was not found." >&2
+  echo "Build finished but llama-server was not found under $SRC/build/bin." >&2
   exit 1
 fi
 echo

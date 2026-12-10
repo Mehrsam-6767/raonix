@@ -51,10 +51,14 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
 from raonix_rtl import RTLInput, is_rtl, to_visual
+from raonix_sessions import SessionStore, fallback_title, clean_title
+from raonix_agent import AgentTools, build_agent_system_prompt, parse_tool_calls
+from raonix_markdown import MarkdownView, wrap_bare_code
+from raonix_download import AVAILABLE_MODELS, DEFAULT_MODEL, download_model
 
 APP_NAME = "Raonix"
 APP_TITLE = "Raonix"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 APP_TAGLINE = "Local AI workspace"
 COPYRIGHT = "Copyright (c) 2026 Mehrsam Jafarian (GitHub: Mehrsam-6767)"
 DISCLAIMER = (
@@ -128,24 +132,73 @@ INK = "#0f172a"
 MUTED = "#64748b"
 ACCENT = "#0f766e"
 ACCENT_HOVER = "#115e59"
+SIDEBAR_BG = "#111827"
+DEFAULT_WORKSPACE = Path.home() / "Raonix Workspace"
 
-APP_DIR = Path(__file__).resolve().parent
-ASSETS_DIR = APP_DIR / "assets"
-MODELS_DIR = APP_DIR / "models"
-RUNTIME_DIR = APP_DIR / "runtime"
 
-CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "raonix"
-LEGACY_CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "raon-chat"
+def _app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+def _resource_dir(name: str) -> Path:
+    base = _app_dir()
+    candidates = [base / name]
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        candidates.append(Path(bundle) / name)
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / name)
+        if sys.platform == "darwin":
+            candidates.append(exe_dir.parent / "Resources" / name)
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return base / name
+
+
+def _config_dir() -> Path:
+    if sys.platform.startswith("win"):
+        root = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        return root / "Raonix"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Raonix"
+    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "raonix"
+
+
+APP_DIR = _app_dir()
+ASSETS_DIR = _resource_dir("assets")
+MODELS_DIR = _resource_dir("models")
+RUNTIME_DIR = _resource_dir("runtime")
+
+CONFIG_DIR = _config_dir()
+LEGACY_CONFIG_DIR = CONFIG_DIR.parent / "raon-chat"
 CONFIG_PATH = CONFIG_DIR / "config.json"
 LEGACY_CONFIG_PATH = LEGACY_CONFIG_DIR / "config.json"
 MEMORY_PATH = CONFIG_DIR / "memory.json"
+
+
+def user_model_dir() -> Path:
+    """Return a writable place for downloaded GGUF files."""
+    try:
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        probe = MODELS_DIR / ".raonix-write-test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return MODELS_DIR
+    except OSError:
+        target = CONFIG_DIR / "models"
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+SERVER_BIN_NAME = "llama-server.exe" if os.name == "nt" else "llama-server"
 DEFAULT_MODEL_DIR = MODELS_DIR
 SERVER_CANDIDATES = (
-    RUNTIME_DIR / "bin" / "llama-server",
-    RUNTIME_DIR / "llama.cpp" / "build" / "bin" / "llama-server",
-    Path.home() / "llama.cpp-raon-mini" / "build" / "bin" / "llama-server",
-    Path.home() / "llama.cpp" / "build" / "bin" / "llama-server",
-    Path("/usr/local/bin/llama-server"),
+    RUNTIME_DIR / "bin" / SERVER_BIN_NAME,
+    RUNTIME_DIR / "llama.cpp" / "build" / "bin" / SERVER_BIN_NAME,
+    Path.home() / "llama.cpp-raon-mini" / "build" / "bin" / SERVER_BIN_NAME,
+    Path.home() / "llama.cpp" / "build" / "bin" / SERVER_BIN_NAME,
+    Path("/usr/local/bin") / SERVER_BIN_NAME,
 )
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -176,6 +229,9 @@ class AppConfig:
     reasoning_budget: int = -1
     extra_server_args: str = ""
     window_geometry: str = "1150x820"
+    last_session_id: str = ""
+    work_agent: bool = True
+    workspace_dir: str = ""
 
 
 def strip_ansi(text: str) -> str:
@@ -257,6 +313,7 @@ def resolve_model(path: str) -> Path | None:
                 return max(files, key=lambda p: p.stat().st_size)
     for directory in (
         DEFAULT_MODEL_DIR,
+        CONFIG_DIR / "models",
         Path.home() / "models" / "raon-1-mini",
         Path.home() / "models",
         Path.home() / "Downloads",
@@ -281,7 +338,7 @@ def resolve_server(path: str) -> Path | None:
     for candidate in SERVER_CANDIDATES:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
-    found = shutil.which("llama-server")
+    found = shutil.which(SERVER_BIN_NAME)
     return Path(found) if found else None
 
 
@@ -539,9 +596,19 @@ class ChatApp:
         self.config = load_config()
         self.q: queue.Queue = queue.Queue()
         self.memory = MemoryStore()
-        self.histories: dict[str, list[dict]] = {MODE_CHAT: [], MODE_WORK: []}
-        self.history: list[dict] = self.histories[self.config.mode]
+        self.sessions = SessionStore()
+        last_id = getattr(self.config, "last_session_id", "") or ""
+        session = self.sessions.load(last_id) if last_id else None
+        if session is None:
+            session = self.sessions.create(self.config.mode)
+        self.session = session
+        self.config.mode = session.mode if session.mode in MODES else MODE_CHAT
+        self.history: list[dict] = session.messages
+        self.histories: dict[str, list[dict]] = {MODE_CHAT: self.history, MODE_WORK: self.history}
         self._session_new_memories: list[str] = []
+        self._title_pending: set[str] = set()
+        self._tool_log: list[tuple[str, str]] = []
+        self.agent_tools = AgentTools(self._workspace_path())
         self.generating = False
         self.stop_requested = threading.Event()
         self._resp_lock = threading.Lock()
@@ -573,16 +640,16 @@ class ChatApp:
     def _build_ui(self) -> None:
         self.root.title(APP_TITLE)
         self.root.configure(bg=BG)
-        geometry = self.config.window_geometry or "1150x820"
+        geometry = self.config.window_geometry or "1180x840"
         match = re.match(r"(\d+)x(\d+)", str(geometry))
         if match:
             screen_w = self.root.winfo_screenwidth()
             screen_h = self.root.winfo_screenheight()
-            width = min(int(match.group(1)), max(980, screen_w - 60))
-            height = min(int(match.group(2)), max(640, screen_h - 90))
+            width = min(int(match.group(1)), max(1000, screen_w - 60))
+            height = min(int(match.group(2)), max(660, screen_h - 90))
             geometry = f"{width}x{height}"
         self.root.geometry(geometry)
-        self.root.minsize(900, 620)
+        self.root.minsize(1040, 640)
         family = tkfont.nametofont("TkDefaultFont").actual("family")
         mono = tkfont.nametofont("TkFixedFont").actual("family")
         self.ui_font = family
@@ -613,7 +680,6 @@ class ChatApp:
                   background=[("active", ACCENT_HOVER), ("!disabled", ACCENT)],
                   foreground=[("!disabled", "#ffffff")])
 
-
         menubar = tk.Menu(self.root)
         file_menu = tk.Menu(menubar, tearoff=0)
         file_menu.add_command(label="New chat", accelerator="Ctrl+N", command=self.new_chat)
@@ -634,55 +700,97 @@ class ChatApp:
         self.root.config(menu=menubar)
         self.root.bind("<Control-n>", lambda _e: self.new_chat())
 
-        header = ttk.Frame(self.root, padding=(20, 14, 20, 8))
-        header.pack(fill="x")
-        left = ttk.Frame(header)
+        self.shell = tk.Frame(self.root, bg=BG)
+        self.shell.pack(fill="both", expand=True)
+        self._build_sidebar()
+
+        main = tk.Frame(self.shell, bg=BG)
+        main.pack(side="left", fill="both", expand=True)
+        self.main = main
+
+        # ------------------------------------------------------------ top ----
+        header = tk.Frame(main, bg=BG)
+        header.pack(fill="x", padx=22, pady=(12, 2))
+        left = tk.Frame(header, bg=BG)
         left.pack(side="left", fill="x", expand=True)
-        if self.mark_image is not None:
-            tk.Label(left, image=self.mark_image, bg=BG).pack(side="left", padx=(0, 12))
-        info = ttk.Frame(left)
-        info.pack(side="left", fill="x", expand=True)
-        title_row = ttk.Frame(info)
-        title_row.pack(anchor="w")
-        ttk.Label(title_row, text="Raonix", style="Title.TLabel").pack(side="left")
-        ttk.Label(title_row, text="Private · Local", style="Sub.TLabel").pack(
-            side="left", padx=(8, 0), pady=(10, 0)
-        )
         self.model_var = tk.StringVar(value="")
-        ttk.Label(info, textvariable=self.model_var, style="Sub.TLabel").pack(
-            anchor="w", pady=(0, 2)
-        )
-        status_row = ttk.Frame(info)
-        status_row.pack(anchor="w")
+        tk.Label(
+            left, textvariable=self.model_var, bg=BG, fg=INK,
+            font=(family, 10, "bold"),
+        ).pack(anchor="w")
+        status_row = tk.Frame(left, bg=BG)
+        status_row.pack(anchor="w", pady=(2, 0))
         self.dot = tk.Label(status_row, text="●", bg=BG, fg="#9ca3af", font=(family, 10))
         self.dot.pack(side="left")
         self.server_state_var = tk.StringVar(value="Stopped")
-        ttk.Label(status_row, textvariable=self.server_state_var, font=(family, 9, "bold")).pack(
-            side="left", padx=(4, 0)
-        )
+        tk.Label(status_row, textvariable=self.server_state_var, bg=BG, fg=INK,
+                 font=(family, 9, "bold")).pack(side="left", padx=(4, 0))
         self.server_detail_var = tk.StringVar(value="")
-        ttk.Label(status_row, textvariable=self.server_detail_var, style="Sub.TLabel").pack(
-            side="left", padx=(8, 0)
-        )
+        tk.Label(status_row, textvariable=self.server_detail_var, bg=BG, fg=MUTED,
+                 font=(family, 8)).pack(side="left", padx=(8, 0))
 
-        right = ttk.Frame(header)
+        right = tk.Frame(header, bg=BG)
         right.pack(side="right")
         self.start_btn = ttk.Button(
             right, text="Start server", command=self.toggle_server, style="Soft.TButton"
         )
         self.start_btn.pack(side="left", padx=4)
-        self.memory_btn = ttk.Button(
-            right, text="Memory · 0", command=self.show_memory, style="Soft.TButton"
+        self.download_btn = ttk.Button(
+            right, text="Download model", command=self.download_model, style="Soft.TButton"
         )
-        self.memory_btn.pack(side="left", padx=4)
-        ttk.Button(
-            right, text="Settings", command=self.open_settings, style="Soft.TButton"
-        ).pack(side="left", padx=4)
-        ttk.Button(right, text="Help", command=self.show_help, style="Soft.TButton").pack(
+        # Packed only when no model is present (see _update_model_label).
+        ttk.Button(right, text="Export", command=self.export_chat, style="Soft.TButton").pack(
             side="left", padx=4
         )
 
-        self.banner = tk.Frame(self.root, bg="#fef3c7")
+        # ------------------------------------------------------- controls -----
+        self.controls = tk.Frame(main, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        self.controls.pack(fill="x", padx=22, pady=(8, 8))
+        inner = tk.Frame(self.controls, bg=CARD)
+        inner.pack(fill="x", padx=12, pady=8)
+
+        self.mode_frame = tk.Frame(inner, bg="#e9eef5")
+        self.mode_frame.pack(side="left")
+        self.mode_buttons: dict[str, tk.Button] = {}
+        for key in MODES:
+            button = tk.Button(
+                self.mode_frame, text=MODE_LABELS[key],
+                command=lambda k=key: self.set_mode(k),
+                relief="flat", bd=0, padx=20, pady=5, cursor="hand2",
+                font=(family, 9, "bold"), highlightthickness=0,
+            )
+            button.pack(side="left", padx=2, pady=2)
+            self.mode_buttons[key] = button
+        self._update_mode_buttons()
+
+        tk.Label(inner, text="Reasoning", bg=CARD, fg="#334155",
+                 font=(family, 9, "bold")).pack(side="left", padx=(18, 6))
+        self.effort_var = tk.StringVar(
+            value=REASONING_LABELS.get(self.config.reasoning_effort, "High — default")
+        )
+        self.effort_combo = ttk.Combobox(
+            inner, textvariable=self.effort_var,
+            values=[REASONING_LABELS[key] for key in REASONING_LEVELS],
+            state="readonly", width=15,
+        )
+        self.effort_combo.pack(side="left")
+        self.effort_var.trace_add("write", lambda *_: self._on_gen_setting())
+
+        self.show_reasoning_var = tk.BooleanVar(value=self.config.show_reasoning)
+        self.show_reasoning_check = ttk.Checkbutton(
+            inner, text="Show thinking", variable=self.show_reasoning_var,
+            command=self._on_toggle_reasoning,
+        )
+        self.show_reasoning_check.pack(side="left", padx=(16, 0))
+
+        self.mode_hint_var = tk.StringVar(
+            value=MODE_TAGLINES.get(self.config.mode, MODE_TAGLINES[MODE_CHAT])
+        )
+        tk.Label(inner, textvariable=self.mode_hint_var, bg=CARD, fg="#94a3b8",
+                 font=(family, 8)).pack(side="right")
+
+        # --------------------------------------------------------- banner -----
+        self.banner = tk.Frame(main, bg="#fef3c7")
         self.banner_label = tk.Label(
             self.banner, text="", bg="#fef3c7", fg="#92400e", anchor="w",
             justify="left", wraplength=980, font=(family, 9),
@@ -693,69 +801,8 @@ class ChatApp:
             fg="#92400e", relief="flat", bd=0, font=(family, 11),
         ).pack(side="right", padx=8)
 
-        self.controls = ttk.Frame(self.root, style="Card.TFrame")
-        self.controls.pack(fill="x", padx=20, pady=(2, 8))
-        inner = ttk.Frame(self.controls, style="Card.TFrame", padding=(14, 10))
-        inner.pack(fill="x")
-
-        selectors = ttk.Frame(inner, style="Card.TFrame")
-        selectors.pack(side="left")
-        ttk.Label(selectors, text="Reasoning", style="Field.TLabel").grid(
-            row=0, column=0, sticky="w"
-        )
-        ttk.Label(selectors, text="Mode", style="Field.TLabel").grid(
-            row=0, column=1, sticky="w", padx=(16, 0)
-        )
-        self.effort_var = tk.StringVar(
-            value=REASONING_LABELS.get(self.config.reasoning_effort, "High — default")
-        )
-        self.effort_combo = ttk.Combobox(
-            selectors, textvariable=self.effort_var,
-            values=[REASONING_LABELS[key] for key in REASONING_LEVELS],
-            state="readonly", width=16,
-        )
-        self.effort_combo.grid(row=1, column=0, sticky="w", pady=(2, 0))
-        self.effort_var.trace_add("write", lambda *_: self._on_gen_setting())
-        self.mode_frame = tk.Frame(selectors, bg="#e2e8f0")
-        self.mode_frame.grid(row=1, column=1, sticky="w", padx=(16, 0), pady=(2, 0))
-        self.mode_buttons: dict[str, tk.Button] = {}
-        for key in MODES:
-            button = tk.Button(
-                self.mode_frame, text=MODE_LABELS[key],
-                command=lambda k=key: self.set_mode(k),
-                relief="flat", bd=0, padx=18, pady=4, cursor="hand2",
-                font=(family, 9, "bold"), highlightthickness=0,
-            )
-            button.pack(side="left", padx=2, pady=2)
-            self.mode_buttons[key] = button
-        self._update_mode_buttons()
-
-        hint = ttk.Frame(inner, style="Card.TFrame")
-        hint.pack(side="left", padx=(22, 0), pady=(16, 0))
-        self.mode_hint_var = tk.StringVar(
-            value=MODE_TAGLINES.get(self.config.mode, MODE_TAGLINES[MODE_CHAT])
-        )
-        ttk.Label(
-            hint, textvariable=self.mode_hint_var, style="CardTiny.TLabel"
-        ).pack(anchor="w")
-        ttk.Label(
-            hint, text="Sampling is tuned automatically for Raon-1 mini.",
-            style="CardTiny.TLabel",
-        ).pack(anchor="w", pady=(2, 0))
-
-        actions = ttk.Frame(inner, style="Card.TFrame")
-        actions.pack(side="right")
-        self.show_reasoning_var = tk.BooleanVar(value=self.config.show_reasoning)
-        self.show_reasoning_check = ttk.Checkbutton(
-            actions, text="Show thinking", variable=self.show_reasoning_var,
-            command=self._on_toggle_reasoning,
-        )
-        self.show_reasoning_check.pack(side="left", padx=(0, 10))
-        ttk.Button(
-            actions, text="New chat", command=self.new_chat, style="Soft.TButton"
-        ).pack(side="left")
-
-        body = tk.Frame(self.root, bg=BG)
+        # ----------------------------------------------------------- chat -----
+        body = tk.Frame(main, bg=BG)
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
         chat_card = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
@@ -763,22 +810,22 @@ class ChatApp:
         chat_card.rowconfigure(0, weight=1)
         chat_card.columnconfigure(0, weight=1)
         self.chat = tk.Text(
-            chat_card, wrap="word", state="disabled", padx=22, pady=18,
+            chat_card, wrap="word", state="disabled", padx=26, pady=18,
             relief="flat", borderwidth=0, highlightthickness=0,
             bg=CARD, fg=INK, font=(family, 11), spacing1=2, spacing3=3,
-            selectbackground="#bfdbfe",
+            selectbackground="#bfdbfe", insertwidth=0,
         )
         self.chat.grid(row=0, column=0, sticky="nsew")
         chat_scroll = ttk.Scrollbar(chat_card, orient="vertical", command=self.chat.yview)
         chat_scroll.grid(row=0, column=1, sticky="ns")
         self.chat.configure(yscrollcommand=chat_scroll.set)
 
-        self.chat.tag_configure("welcome_title", foreground=INK, font=(family, 19, "bold"), spacing1=16, spacing3=6)
-        self.chat.tag_configure("welcome_sub", foreground=ACCENT, font=(family, 10, "bold"), spacing1=12, spacing3=2)
+        self.chat.tag_configure("welcome_title", foreground=INK, font=(family, 21, "bold"), spacing1=20, spacing3=6)
+        self.chat.tag_configure("welcome_sub", foreground=ACCENT, font=(family, 10, "bold"), spacing1=14, spacing3=2)
         self.chat.tag_configure("welcome", foreground=MUTED, font=(family, 10), spacing3=2, lmargin1=4, lmargin2=4)
-        self.chat.tag_configure("user_name", foreground="#2563eb", font=(family, 10, "bold"), spacing1=12)
+        self.chat.tag_configure("user_name", foreground="#2563eb", font=(family, 10, "bold"), spacing1=14)
         self.chat.tag_configure("user", foreground=INK, font=(family, 11), spacing3=6, lmargin1=4, lmargin2=4)
-        self.chat.tag_configure("assistant_name", foreground=ACCENT, font=(family, 10, "bold"), spacing1=12)
+        self.chat.tag_configure("assistant_name", foreground=ACCENT, font=(family, 10, "bold"), spacing1=14)
         self.chat.tag_configure("assistant", foreground=INK, font=(family, 11), spacing3=4, lmargin1=4, lmargin2=4)
         self.chat.tag_configure("reasoning_label", foreground=MUTED, font=(family, 9, "italic"), spacing1=6)
         self.chat.tag_configure("reasoning", foreground=MUTED, font=(family, 10, "italic"), lmargin1=20, lmargin2=20, spacing3=4)
@@ -786,6 +833,19 @@ class ChatApp:
         self.chat.tag_configure("error", foreground="#b91c1c", font=(family, 10, "bold"), spacing1=6, spacing3=6)
         self.chat.tag_configure("code", font=(mono, 10), background="#f1f5f9", lmargin1=10, lmargin2=10)
         self.chat.tag_configure("rtl", justify="right", rmargin=10)
+        self.chat.tag_configure("tool", foreground="#92400e", background="#fffbeb",
+                                font=(family, 9), lmargin1=8, lmargin2=8, spacing1=3, spacing3=3)
+        self.chat.tag_configure("tool_ok", foreground="#166534", background="#f0fdf4",
+                                font=(family, 9), lmargin1=8, lmargin2=8, spacing1=3, spacing3=3)
+        self.chat.tag_configure("tool_err", foreground="#b91c1c", background="#fef2f2",
+                                font=(family, 9), lmargin1=8, lmargin2=8, spacing1=3, spacing3=3)
+
+        from raonix_markdown import MarkdownView
+        self.md = MarkdownView(
+            self.chat, family=family, mono=mono, ink=INK, muted=MUTED,
+            accent=ACCENT, card=CARD, border=BORDER,
+        )
+        self.md.configure_tags()
 
         self.chat_menu = tk.Menu(self.chat, tearoff=0)
         self.chat_menu.add_command(label="Copy", command=self._copy_chat_selection)
@@ -795,10 +855,27 @@ class ChatApp:
         self.chat.bind("<Button-3>", self._show_chat_menu)
         self.chat.bind("<Control-c>", self._copy_chat_selection)
 
-        self.examples_bar = tk.Frame(self.root, bg=BG)
+        # ------------------------------------------------------- composer -----
+        self.examples_bar = tk.Frame(main, bg=BG)
         self._build_examples()
 
-        self.input_frame = tk.Frame(self.root, bg=BG)
+        self.agent_bar = tk.Frame(main, bg=BG)
+        self.agent_var = tk.BooleanVar(value=getattr(self.config, "work_agent", True))
+        self.agent_check = tk.Checkbutton(
+            self.agent_bar, text="Agent mode — let Raonix use tools in a workspace",
+            variable=self.agent_var, command=self._on_toggle_agent,
+            bg=BG, fg="#334155", activebackground=BG, selectcolor=CARD,
+            font=(family, 9), anchor="w", bd=0, highlightthickness=0,
+        )
+        self.agent_check.pack(side="left")
+        self.workspace_btn = tk.Button(
+            self.agent_bar, text="", command=self.choose_workspace,
+            bg=BG, fg=ACCENT, activebackground=BG, relief="flat", bd=0,
+            cursor="hand2", font=(family, 9, "underline"),
+        )
+        self.workspace_btn.pack(side="left", padx=(10, 0))
+
+        self.input_frame = tk.Frame(main, bg=BG)
         self.input_frame.columnconfigure(0, weight=1)
         input_card = tk.Frame(
             self.input_frame, bg=CARD, highlightbackground=BORDER, highlightthickness=1
@@ -806,9 +883,9 @@ class ChatApp:
         input_card.grid(row=0, column=0, sticky="nsew")
         input_card.columnconfigure(0, weight=1)
         self.input = tk.Text(
-            input_card, height=4, wrap="word", font=(family, 11), undo=True,
+            input_card, height=3, wrap="word", font=(family, 11), undo=True,
             relief="flat", borderwidth=0, highlightthickness=0,
-            bg=CARD, fg=INK, insertbackground=INK, padx=14, pady=10,
+            bg=CARD, fg=INK, insertbackground=INK, padx=16, pady=12,
         )
         self.input.grid(row=0, column=0, sticky="nsew")
         self.input_editor = RTLInput(self.input, self.send)
@@ -824,10 +901,9 @@ class ChatApp:
         tk.Label(
             self.input_frame, text="Enter to send  ·  Shift+Enter for a new line",
             bg=BG, fg="#94a3b8", font=(family, 8),
-        ).grid(row=1, column=0, sticky="w", padx=2, pady=(4, 0))
+        ).grid(row=1, column=0, sticky="w", padx=2, pady=(5, 0))
 
-        statusbar = tk.Frame(self.root, bg=BG)
-        statusbar.pack(side="bottom", fill="x", padx=20, pady=(2, 10))
+        statusbar = tk.Frame(main, bg=BG)
         self.status_var = tk.StringVar(value="Starting…")
         tk.Label(
             statusbar, textvariable=self.status_var, bg=BG, fg=MUTED, font=(family, 8)
@@ -837,11 +913,318 @@ class ChatApp:
             statusbar, textvariable=self.stats_var, bg=BG, fg="#94a3b8", font=(family, 8)
         ).pack(side="right")
 
-        self.input_frame.pack(side="bottom", fill="x", padx=20, pady=(6, 4))
+        statusbar.pack(side="bottom", fill="x", padx=22, pady=(2, 8))
+        self.input_frame.pack(side="bottom", fill="x", padx=22, pady=(6, 4))
+        self.agent_bar.pack(side="bottom", fill="x", padx=24, pady=(2, 0))
         self._update_examples()
-        body.pack(side="top", fill="both", expand=True, padx=20, pady=(0, 2))
+        body.pack(side="top", fill="both", expand=True, padx=22, pady=(0, 2))
         self.input.focus_set()
+        self._update_agent_bar()
+        self._update_workspace_button()
+        self._refresh_session_list()
         self._render_all()
+
+    def _build_sidebar(self) -> None:
+        family = self.ui_font
+        self.sidebar = tk.Frame(self.shell, bg=SIDEBAR_BG, width=262)
+        self.sidebar.pack(side="left", fill="y")
+        self.sidebar.pack_propagate(False)
+
+        brand = tk.Frame(self.sidebar, bg=SIDEBAR_BG)
+        brand.pack(fill="x", padx=16, pady=(18, 10))
+        try:
+            mark = self.mark_image.subsample(3, 3)
+            self._sidebar_mark = mark
+            tk.Label(brand, image=mark, bg=SIDEBAR_BG).pack(side="left")
+        except (AttributeError, tk.TclError):
+            pass
+        tk.Label(
+            brand, text="Raonix", bg=SIDEBAR_BG, fg="#ffffff",
+            font=(family, 15, "bold"),
+        ).pack(side="left", padx=(8, 0))
+        tk.Label(
+            brand, text="local", bg=SIDEBAR_BG, fg="#5eead4",
+            font=(family, 8, "bold"),
+        ).pack(side="left", padx=(6, 0), pady=(3, 0))
+
+        tk.Button(
+            self.sidebar, text="＋   New chat", command=self.new_chat,
+            bg=ACCENT, fg="#ffffff", activebackground=ACCENT_HOVER,
+            activeforeground="#ffffff", relief="flat", bd=0, cursor="hand2",
+            font=(family, 10, "bold"), anchor="w", padx=14, pady=9,
+        ).pack(fill="x", padx=12, pady=(2, 10))
+
+        self.session_filter_var = tk.StringVar()
+        entry = tk.Entry(
+            self.sidebar, textvariable=self.session_filter_var, bg="#1f2937",
+            fg="#e5e7eb", insertbackground="#e5e7eb", relief="flat", bd=0,
+            font=(family, 9),
+        )
+        entry.pack(fill="x", padx=12, ipady=6)
+        self._filter_placeholder = "Search chats"
+        self._filter_entry = entry
+        entry.insert(0, self._filter_placeholder)
+        entry.configure(fg="#6b7280")
+
+        def filter_focus_in(_event) -> None:
+            if entry.get() == self._filter_placeholder:
+                entry.delete(0, "end")
+                entry.configure(fg="#e5e7eb")
+
+        def filter_focus_out(_event) -> None:
+            if not entry.get().strip():
+                entry.delete(0, "end")
+                entry.insert(0, self._filter_placeholder)
+                entry.configure(fg="#6b7280")
+                self._refresh_session_list()
+
+        entry.bind("<FocusIn>", filter_focus_in)
+        entry.bind("<FocusOut>", filter_focus_out)
+        self.session_filter_var.trace_add("write", lambda *_: self._refresh_session_list())
+        tk.Label(
+            self.sidebar, text="RECENT", bg=SIDEBAR_BG, fg="#6b7280",
+            font=(family, 8, "bold"), anchor="w",
+        ).pack(fill="x", padx=18, pady=(12, 4))
+
+        wrap = tk.Frame(self.sidebar, bg=SIDEBAR_BG)
+        wrap.pack(fill="both", expand=True, padx=6)
+        self.session_canvas = tk.Canvas(wrap, bg=SIDEBAR_BG, highlightthickness=0, bd=0)
+        scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.session_canvas.yview)
+        self.session_canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.session_canvas.pack(side="left", fill="both", expand=True)
+        self.session_list_frame = tk.Frame(self.session_canvas, bg=SIDEBAR_BG)
+        self._session_window = self.session_canvas.create_window(
+            (0, 0), window=self.session_list_frame, anchor="nw"
+        )
+        self.session_list_frame.bind(
+            "<Configure>",
+            lambda _e: self.session_canvas.configure(scrollregion=self.session_canvas.bbox("all")),
+        )
+        self.session_canvas.bind(
+            "<Configure>",
+            lambda e: self.session_canvas.itemconfigure(self._session_window, width=e.width),
+        )
+
+        footer = tk.Frame(self.sidebar, bg=SIDEBAR_BG)
+        footer.pack(side="bottom", fill="x", padx=12, pady=12)
+        self.memory_btn = tk.Button(
+            footer, text="Memory · 0", command=self.show_memory,
+            bg="#1f2937", fg="#e5e7eb", activebackground="#374151",
+            activeforeground="#ffffff", relief="flat", bd=0, cursor="hand2",
+            font=(family, 9), anchor="w", padx=10, pady=6,
+        )
+        self.memory_btn.pack(fill="x", pady=2)
+        row = tk.Frame(footer, bg=SIDEBAR_BG)
+        row.pack(fill="x", pady=2)
+        for label, command in (("Settings", self.open_settings), ("Help", self.show_help)):
+            tk.Button(
+                row, text=label, command=command, bg="#1f2937", fg="#e5e7eb",
+                activebackground="#374151", activeforeground="#ffffff",
+                relief="flat", bd=0, cursor="hand2", font=(family, 9),
+                pady=6,
+            ).pack(side="left", fill="x", expand=True, padx=(0, 2))
+        tk.Label(
+            footer, text=f"v{APP_VERSION} · private & offline", bg=SIDEBAR_BG,
+            fg="#6b7280", font=(family, 8), anchor="w",
+        ).pack(fill="x", pady=(8, 0))
+
+    def _refresh_session_list(self) -> None:
+        frame = getattr(self, "session_list_frame", None)
+        if frame is None:
+            return
+        for child in frame.winfo_children():
+            child.destroy()
+        query = self.session_filter_var.get().strip().lower() if hasattr(self, "session_filter_var") else ""
+        if query == getattr(self, "_filter_placeholder", "").lower():
+            query = ""
+        sessions = self.sessions.list()
+        if query:
+            sessions = [s for s in sessions if query in s.title.lower()]
+        if not sessions:
+            tk.Label(
+                frame, text="No conversations yet", bg=SIDEBAR_BG, fg="#6b7280",
+                font=(self.ui_font, 9), anchor="w",
+            ).pack(fill="x", padx=12, pady=8)
+            return
+        for session in sessions:
+            self._session_row(session)
+
+    def _session_row(self, session) -> None:
+        family = self.ui_font
+        active = session.id == getattr(self.session, "id", "")
+        bg = "#0f766e" if active else SIDEBAR_BG
+        hover = "#115e59" if active else "#1f2937"
+        row = tk.Frame(self.session_list_frame, bg=bg, cursor="hand2")
+        row.pack(fill="x", pady=1, padx=2)
+        title = tk.Label(
+            row, text=session.title or "New chat", bg=bg,
+            fg="#ffffff" if active else "#e5e7eb", anchor="w", justify="left",
+            wraplength=196, font=(family, 9, "bold" if active else "normal"),
+        )
+        title.pack(fill="x", padx=9, pady=(5, 0))
+        meta = tk.Label(
+            row, text=f"{MODE_LABELS.get(session.mode, 'Chat')} · {self._friendly_time(session.updated)}",
+            bg=bg, fg="#ccfbf1" if active else "#9ca3af", anchor="w",
+            font=(family, 8),
+        )
+        meta.pack(fill="x", padx=9, pady=(0, 5))
+        for widget in (row, title, meta):
+            widget.bind("<Button-1>", lambda _e, sid=session.id: self._select_session(sid))
+            widget.bind("<Button-3>", lambda e, s=session: self._session_menu(e, s))
+            widget.bind("<Enter>", lambda _e, r=row, c=hover: r.configure(bg=c))
+            widget.bind("<Leave>", lambda _e, r=row, c=bg: r.configure(bg=c))
+
+    @staticmethod
+    def _friendly_time(stamp: str) -> str:
+        try:
+            parsed = time.strptime(stamp, "%Y-%m-%dT%H:%M:%S")
+        except (TypeError, ValueError):
+            return ""
+        now = time.localtime()
+        if (parsed.tm_year, parsed.tm_yday) == (now.tm_year, now.tm_yday):
+            return time.strftime("%H:%M", parsed)
+        if parsed.tm_year == now.tm_year:
+            return time.strftime("%b %d", parsed)
+        return time.strftime("%Y-%m-%d", parsed)
+
+    def _select_session(self, session_id: str) -> None:
+        if self.generating:
+            self.root.bell()
+            self.status_var.set("Wait for the current reply, or press Stop.")
+            return
+        if getattr(self.session, "id", "") == session_id:
+            return
+        self._save_session()
+        session = self.sessions.load(session_id)
+        if session is None:
+            self._refresh_session_list()
+            return
+        self.session = session
+        self.config.mode = session.mode
+        self.config.last_session_id = session.id
+        save_config(self.config)
+        self.history = session.messages
+        self.histories[session.mode] = self.history
+        self._apply_sampling()
+        self._session_new_memories = []
+        self._stream = self._blank_stream()
+        self._update_mode_buttons()
+        self.mode_hint_var.set(MODE_TAGLINES.get(session.mode, ""))
+        self._build_examples()
+        self._refresh_session_list()
+        self._update_examples()
+        self._update_agent_bar()
+        self._render_all()
+        self.stats_var.set("")
+        self.status_var.set(session.title or "Conversation loaded.")
+        self.input.focus_set()
+
+    def _session_menu(self, event, session) -> None:
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Rename", command=lambda: self._rename_session(session.id))
+        menu.add_command(label="Delete", command=lambda: self._delete_session(session.id))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _rename_session(self, session_id: str) -> None:
+        from tkinter import simpledialog
+        session = self.sessions.load(session_id)
+        if session is None:
+            return
+        title = simpledialog.askstring(
+            "Rename conversation", "New title:", initialvalue=session.title, parent=self.root
+        )
+        if not title:
+            return
+        session.title = title.strip()[:80] or session.title
+        session.title_generated = True
+        self.sessions.save(session)
+        if getattr(self.session, "id", "") == session_id:
+            self.session.title = session.title
+        self._refresh_session_list()
+
+    def _delete_session(self, session_id: str) -> None:
+        session = self.sessions.load(session_id)
+        if session is None:
+            return
+        if not messagebox.askyesno(
+            "Delete conversation",
+            f"Delete “{session.title}”? This cannot be undone.",
+            parent=self.root,
+        ):
+            return
+        self.sessions.delete(session_id)
+        if getattr(self.session, "id", "") == session_id:
+            remaining = self.sessions.list()
+            if remaining:
+                self.session = remaining[0]
+                self.history = self.session.messages
+                self.config.mode = self.session.mode
+                self.config.last_session_id = self.session.id
+                save_config(self.config)
+                self._apply_sampling()
+                self._update_mode_buttons()
+                self._build_examples()
+                self._render_all()
+            else:
+                self.new_chat()
+        self._refresh_session_list()
+        self._update_examples()
+
+    def _save_session(self) -> None:
+        session = getattr(self, "session", None)
+        if session is None:
+            return
+        session.messages = self.history
+        session.mode = self.config.mode
+        self.sessions.save(session)
+        self.config.last_session_id = session.id
+        save_config(self.config)
+
+    def _on_toggle_agent(self) -> None:
+        self.config.work_agent = bool(self.agent_var.get())
+        save_config(self.config)
+        self._update_agent_bar()
+        self.status_var.set(
+            "Agent mode on — Raonix can use tools in the workspace." if self.config.work_agent
+            else "Agent mode off — Work replies in chat only."
+        )
+
+    def _update_agent_bar(self) -> None:
+        bar = getattr(self, "agent_bar", None)
+        if bar is None:
+            return
+        if self.config.mode == MODE_WORK:
+            if not bar.winfo_ismapped():
+                self._update_examples()
+                bar.pack(side="bottom", fill="x", padx=24, pady=(2, 0), before=self.input_frame)
+        else:
+            bar.pack_forget()
+
+    def _update_workspace_button(self) -> None:
+        button = getattr(self, "workspace_btn", None)
+        if button is None:
+            return
+        workspace = Path(self.config.workspace_dir or DEFAULT_WORKSPACE)
+        label = workspace.name or str(workspace)
+        button.configure(text=f"Workspace: {label}  ·  change")
+
+    def choose_workspace(self) -> None:
+        initial = self.config.workspace_dir or str(DEFAULT_WORKSPACE)
+        path = filedialog.askdirectory(
+            title="Choose a workspace folder for Agent mode", initialdir=initial,
+            parent=self.root,
+        )
+        if not path:
+            return
+        self.config.workspace_dir = path
+        save_config(self.config)
+        self._update_workspace_button()
+        self.status_var.set(f"Workspace set to {path}")
+
 
     def _load_icons(self) -> None:
         self.mark_image = None
@@ -888,8 +1271,24 @@ class ChatApp:
             return
         if self.history or self.generating:
             bar.pack_forget()
-        else:
-            bar.pack(side="bottom", fill="x", padx=20, pady=(6, 0), after=input_frame)
+            return
+        anchor = None
+        if self.config.mode == MODE_WORK:
+            agent_bar = getattr(self, "agent_bar", None)
+            if agent_bar is not None and agent_bar.winfo_ismapped():
+                anchor = agent_bar
+        anchor = anchor or input_frame
+        bar.pack(side="bottom", fill="x", padx=22, pady=(6, 0), before=anchor)
+
+    def _workspace_path(self) -> Path:
+        raw = self.config.workspace_dir or str(DEFAULT_WORKSPACE)
+        path = Path(raw).expanduser()
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            path = DEFAULT_WORKSPACE
+            path.mkdir(parents=True, exist_ok=True)
+        return path
 
     def _update_mode_buttons(self) -> None:
         if not hasattr(self, "mode_buttons"):
@@ -911,14 +1310,18 @@ class ChatApp:
             self.root.bell()
             return
         self.config.mode = mode
-        save_config(self.config)
+        self.session.mode = mode
+        self.history = self.session.messages
+        self.histories[mode] = self.history
+        self._save_session()
         self._apply_sampling()
-        self.history = self.histories[mode]
         self._update_mode_buttons()
         self.mode_hint_var.set(MODE_TAGLINES.get(mode, ""))
         self._build_examples()
+        self._update_agent_bar()
         self._render_all()
         self._update_examples()
+        self._refresh_session_list()
         self.stats_var.set("")
         self.status_var.set(f"{MODE_LABELS[mode]} mode. {MODE_TAGLINES[mode]}")
         self.input.focus_set()
@@ -1020,6 +1423,32 @@ class ChatApp:
     def _blank_stream() -> dict:
         return {"reasoning": "", "content": "", "reasoning_header": False, "content_started": False}
 
+    def _append_tool_line(self, text: str, tag: str) -> None:
+        if self.generating:
+            self._tool_log.append((text, tag))
+        self.chat.configure(state="normal")
+        self.chat.insert("end", "\n" + text + "\n", tag)
+        self.chat.configure(state="disabled")
+        self.chat.see("end")
+        if self.generating:
+            # Keep agent tool logs above the final streamed answer.
+            self._stream_block_start = self.chat.index("end-1c")
+
+    def _apply_session_title(self, session_id: str, raw: str) -> None:
+        title = clean_title(raw)
+        if not title:
+            return
+        session = self.sessions.load(session_id)
+        if session is None:
+            return
+        session.title = title
+        session.title_generated = True
+        self.sessions.save(session)
+        if getattr(self.session, "id", "") == session_id:
+            self.session.title = title
+            self.session.title_generated = True
+        self._refresh_session_list()
+
     def _append(self, text: str, tag: str | None = None, rtl: bool | None = None) -> None:
         if not text:
             return
@@ -1042,7 +1471,6 @@ class ChatApp:
     def _render_all(self) -> None:
         self.chat.configure(state="normal")
         self.chat.delete("1.0", "end")
-        self.chat.configure(state="disabled")
         if not self.history:
             self._show_welcome()
             return
@@ -1052,12 +1480,17 @@ class ChatApp:
                 self._append("You\n", "user_name", rtl=rtl)
                 self._append(message["content"] + "\n", "user")
             else:
-                rtl = is_rtl(message.get("content", "")) or is_rtl(message.get("reasoning", ""))
+                content = message.get("content", "")
+                rtl = is_rtl(content) or is_rtl(message.get("reasoning", ""))
                 self._append("Raonix\n", "assistant_name", rtl=rtl)
+                for tool_text, tool_tag in message.get("tools", []):
+                    self._append(tool_text + "\n", tool_tag, rtl=False)
                 if self.config.show_reasoning and message.get("reasoning"):
                     self._append("Thinking\n", "reasoning_label", rtl=rtl)
                     self._append(message["reasoning"] + "\n", "reasoning")
-                self._append(message["content"] + "\n", "assistant")
+                self.chat.configure(state="normal")
+                self.md.render(wrap_bare_code(content), base_tag="assistant")
+                self.chat.configure(state="disabled")
                 if message.get("meta"):
                     self._append(message["meta"] + "\n", "meta", rtl=rtl)
         self.chat.see("end")
@@ -1168,9 +1601,14 @@ class ChatApp:
 
     def _update_model_label(self) -> None:
         model = resolve_model(self.config.model_path)
+        button = getattr(self, "download_btn", None)
         if model is None:
-            self.model_var.set("no GGUF selected — open Settings")
+            self.model_var.set("No model found — download it once, or open Settings")
+            if button is not None and not button.winfo_ismapped():
+                button.pack(side="left", padx=4, before=self.start_btn)
             return
+        if button is not None and button.winfo_ismapped():
+            button.pack_forget()
         try:
             size = human_bytes(model.stat().st_size)
         except OSError:
@@ -1211,6 +1649,45 @@ class ChatApp:
             self.server_detail_var.set(detail[-120:])
 
     # ------------------------------------------------------- server life ----
+
+    def download_model(self) -> None:
+        if getattr(self, "_downloading", False):
+            messagebox.showinfo("Download in progress", "The model is already downloading.")
+            return
+        name = DEFAULT_MODEL
+        label, _, size = AVAILABLE_MODELS[name]
+        target_dir = user_model_dir()
+        if not messagebox.askyesno(
+            "Download Raon-1 mini",
+            f"Download the recommended model to:\n{target_dir}\n\n"
+            f"{label} ({size}). The download resumes if interrupted and is "
+            "checksum-verified. This can take a long time on a slow connection.\n\n"
+            "Continue?",
+            parent=self.root,
+        ):
+            return
+        self._downloading = True
+        self.download_btn.configure(state="disabled", text="Downloading…")
+        self.status_var.set("Downloading the model…")
+        threading.Thread(
+            target=self._download_worker, args=(name,), daemon=True
+        ).start()
+
+    def _download_worker(self, name: str) -> None:
+        def progress(done: int, total: int | None, note: str) -> None:
+            if total:
+                pct = min(100.0, done * 100.0 / total)
+                text = f"Downloading model · {pct:.0f}% · {done / 1e9:.2f} GB"
+            else:
+                text = f"Downloading model · {done / 1e9:.2f} GB"
+            self.q.put(("download_progress", text + (f" · {note}" if note == "verifying" else "")))
+
+        try:
+            path = download_model(user_model_dir(), name, progress=progress)
+        except Exception as exc:
+            self.q.put(("download_error", f"{type(exc).__name__}: {exc}"))
+            return
+        self.q.put(("download_done", str(path)))
 
     def _autostart(self) -> None:
         if self._shutdown or not self.config.auto_start:
@@ -1311,16 +1788,24 @@ class ChatApp:
         self._append_log("$ " + shlex.join(cmd))
         env = os.environ.copy()
         lib_path = str(binary.parent)
-        if env.get("LD_LIBRARY_PATH"):
+        if os.name == "nt":
+            env["PATH"] = lib_path + os.pathsep + env.get("PATH", "")
+        elif env.get("LD_LIBRARY_PATH"):
             env["LD_LIBRARY_PATH"] = lib_path + ":" + env["LD_LIBRARY_PATH"]
         else:
             env["LD_LIBRARY_PATH"] = lib_path
-        try:
-            self.server_proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1, start_new_session=True,
-                cwd=str(binary.parent), env=env,
+        popen_kwargs = dict(
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1, cwd=str(binary.parent), env=env,
+        )
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
             )
+        else:
+            popen_kwargs["start_new_session"] = True
+        try:
+            self.server_proc = subprocess.Popen(cmd, **popen_kwargs)
         except OSError as exc:
             self.server_proc = None
             self._set_server_state("error", "failed to launch")
@@ -1558,6 +2043,31 @@ class ChatApp:
                 self.status_var.set(msg[1])
         elif kind == "delta":
             self._handle_delta(msg[1], msg[2])
+        elif kind == "agent_status":
+            self.status_var.set(msg[1])
+        elif kind == "download_progress":
+            self.status_var.set(msg[1])
+        elif kind == "download_done":
+            self._downloading = False
+            self.config.model_path = msg[1]
+            save_config(self.config)
+            self._refresh_paths()
+            self.download_btn.configure(state="normal", text="Download model")
+            self.status_var.set("Model downloaded. Starting the server…")
+            self.start_server(user_initiated=False)
+        elif kind == "download_error":
+            self._downloading = False
+            self.download_btn.configure(state="normal", text="Download model")
+            self.status_var.set("Model download failed.")
+            messagebox.showerror("Download failed", msg[1])
+        elif kind == "agent_tool":
+            self._append_tool_line(f"⚙  {msg[1]}  {msg[2]}".rstrip(), "tool")
+        elif kind == "agent_tool_result":
+            mark = "✓" if msg[2] else "✗"
+            preview = " ".join(str(msg[3]).split())[:160]
+            self._append_tool_line(f"   {mark}  {preview}", "tool_ok" if msg[2] else "tool_err")
+        elif kind == "session_title":
+            self._apply_session_title(msg[1], msg[2])
         elif kind == "chat_done":
             self._handle_chat_done(msg[1], bool(msg[2]))
         elif kind == "chat_error":
@@ -1604,12 +2114,17 @@ class ChatApp:
             )
             return
         self._session_new_memories = []
+        self._tool_log = []
         if self.config.auto_memory:
             self._session_new_memories = self.memory.observe(text, self.config.mode)
             if self._session_new_memories:
                 self._update_memory_button()
         self.input_editor.clear()
         self.history.append({"role": "user", "content": text})
+        if not getattr(self.session, "title_generated", False) and self.session.title in ("New chat", "", None):
+            self.session.title = fallback_title(text)
+            self.sessions.save(self.session)
+            self._refresh_session_list()
         self._update_examples()
         self._append("You\n", "user_name", rtl=is_rtl(text))
         self._append(text + "\n", "user")
@@ -1623,12 +2138,17 @@ class ChatApp:
         self.status_var.set(
             "Thinking…" if self.config.reasoning_effort != "none" else "Generating…"
         )
-        payload = self._build_payload()
-        threading.Thread(
-            target=self._generate,
-            args=(payload, self.config.host, int(self.config.port)),
-            daemon=True,
-        ).start()
+        host, port = self.config.host, int(self.config.port)
+        if self.config.mode == MODE_WORK and getattr(self.config, "work_agent", True):
+            payload = self._build_agent_payload()
+            threading.Thread(
+                target=self._run_agent, args=(payload, host, port), daemon=True
+            ).start()
+        else:
+            payload = self._build_payload()
+            threading.Thread(
+                target=self._generate, args=(payload, host, port), daemon=True
+            ).start()
 
     def _system_prompt(self) -> str:
         parts = [MODE_PROMPTS.get(self.config.mode, MODE_PROMPTS[MODE_CHAT])]
@@ -1687,6 +2207,219 @@ class ChatApp:
             if messages and messages[0]["role"] == "assistant":
                 messages.pop(0)
         return messages
+
+    # -------------------------------------------------------- agent mode ---
+
+    def _build_agent_payload(self) -> dict:
+        memory = self.memory.prompt_block()
+        system = build_agent_system_prompt(
+            self._workspace_path(),
+            memory_block=memory,
+            extra=self.config.system_prompt.strip(),
+            allow_shell=True,
+        )
+        messages: list[dict] = [{"role": "system", "content": system}]
+        for message in self._trim_history():
+            messages.append({
+                "role": message["role"],
+                "content": message.get("content", ""),
+            })
+        return {
+            "model": "raon-1-mini",
+            "messages": messages,
+            "stream": False,
+            "temperature": float(self.config.temperature),
+            "top_p": float(self.config.top_p),
+            "top_k": int(self.config.top_k),
+            "max_tokens": int(self.config.max_tokens),
+            "reasoning_effort": self.config.reasoning_effort,
+            "reasoning_format": "auto",
+        }
+
+    @staticmethod
+    def _trim_messages(messages: list[dict], budget: int = 42000) -> list[dict]:
+        total = sum(len(m.get("content", "")) for m in messages)
+        while len(messages) > 3 and total > budget:
+            # Drop the oldest non-system exchange pair.
+            messages.pop(1)
+            if len(messages) > 2 and messages[1].get("role") == "assistant":
+                messages.pop(1)
+            total = sum(len(m.get("content", "")) for m in messages)
+        return messages
+
+    def _run_agent(self, payload: dict, host: str, port: int) -> None:
+        messages = list(payload.get("messages") or [])
+        body = {key: value for key, value in payload.items() if key != "messages"}
+        workspace = self._workspace_path()
+        try:
+            self.agent_tools = AgentTools(workspace)
+        except OSError as exc:
+            self.q.put(("chat_error", f"Workspace error: {exc}"))
+            return
+        self.q.put(("agent_status", f"Agent ready in {workspace}"))
+        stats: dict = {}
+        final = ""
+        try:
+            for step in range(1, 13):
+                if self.stop_requested.is_set():
+                    break
+                self.q.put(("agent_status", f"Agent step {step} · thinking…"))
+                content, reasoning, stats = self._complete_blocking(body, messages, host, port)
+                calls = parse_tool_calls(content)
+                if not calls:
+                    final = content
+                    break
+                if any(call.name == "finish" for call in calls):
+                    for call in calls:
+                        if call.name == "finish":
+                            final = str(call.args.get("summary") or content or "Done.")
+                            break
+                    break
+                results: list[str] = []
+                for call in calls:
+                    if self.stop_requested.is_set():
+                        break
+                    summary = self._summarize_tool_args(call.name, call.args)
+                    self.q.put(("agent_tool", call.name, summary))
+                    ok, result = self.agent_tools.execute(call)
+                    self.q.put(("agent_tool_result", call.name, ok, result[:500]))
+                    results.append(
+                        f"TOOL {call.name} · {'ok' if ok else 'failed'}\n{result}"
+                    )
+                messages.append({"role": "assistant", "content": content})
+                messages.append({
+                    "role": "user",
+                    "content": "Tool results:\n\n" + "\n\n".join(results),
+                })
+                messages = self._trim_messages(messages)
+            if self.stop_requested.is_set():
+                final = final or self._stream.get("content", "")
+            if not final:
+                final = (
+                    "I reached the 12-step limit before finishing. "
+                    "Tell me to continue and I will keep going."
+                )
+            if reasoning and self.config.show_reasoning and not self.stop_requested.is_set():
+                for chunk in self._chunks(reasoning):
+                    if self.stop_requested.is_set():
+                        break
+                    self.q.put(("delta", "reasoning", chunk))
+                    time.sleep(0.004)
+            for chunk in self._chunks(final):
+                if self.stop_requested.is_set():
+                    break
+                self.q.put(("delta", "content", chunk))
+                time.sleep(0.006)
+            self.q.put(("chat_done", stats, self.stop_requested.is_set()))
+        except urllib.error.HTTPError as exc:
+            try:
+                body_text = exc.read().decode("utf-8", "replace")
+            except OSError:
+                body_text = ""
+            self.q.put(("chat_error", f"HTTP {exc.code}: {body_text[:1200]}"))
+        except Exception as exc:
+            self.q.put(("chat_error", f"{type(exc).__name__}: {exc}"))
+
+    @staticmethod
+    def _chunks(text: str, size: int = 24):
+        for index in range(0, len(text), size):
+            yield text[index:index + size]
+
+    @staticmethod
+    def _summarize_tool_args(name: str, args: dict) -> str:
+        parts = []
+        for key in ("path", "src", "dst", "pattern", "command", "summary"):
+            value = args.get(key)
+            if value:
+                text = str(value).replace("\n", " ")
+                parts.append(text[:80])
+        return " · ".join(parts)
+
+    def _complete_blocking(self, body: dict, messages: list[dict],
+                           host: str, port: int) -> tuple[str, str, dict]:
+        url = f"http://{host}:{port}/v1/chat/completions"
+        request_body = dict(body)
+        request_body["messages"] = messages
+        request_body["stream"] = False
+        data = json.dumps(request_body).encode("utf-8")
+        request = urllib.request.Request(
+            url, data=data, method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=600) as response:
+            raw = response.read().decode("utf-8", "replace")
+        obj = json.loads(raw)
+        if obj.get("error"):
+            error = obj["error"]
+            message = error.get("message") if isinstance(error, dict) else str(error)
+            raise RuntimeError(message or "server returned an error")
+        choices = obj.get("choices") or []
+        message = (choices[0].get("message") if choices else {}) or {}
+        content = message.get("content") or ""
+        reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+        stats: dict = {}
+        usage = obj.get("usage") or {}
+        if usage:
+            stats["prompt_n"] = usage.get("prompt_tokens")
+            stats["predicted_n"] = usage.get("completion_tokens")
+        timings = obj.get("timings") or {}
+        if timings:
+            stats["prompt_n"] = timings.get("prompt_n", stats.get("prompt_n"))
+            stats["predicted_n"] = timings.get("predicted_n", stats.get("predicted_n"))
+            stats["tok_s"] = timings.get("predicted_per_second", stats.get("tok_s"))
+        return content, reasoning, stats
+
+    # ------------------------------------------------------ AI session name --
+
+    def _maybe_generate_title(self) -> None:
+        session = getattr(self, "session", None)
+        if session is None or session.title_generated:
+            return
+        if session.id in self._title_pending:
+            return
+        first = next(
+            (m.get("content", "") for m in session.messages if m.get("role") == "user"),
+            "",
+        )
+        if not first.strip():
+            return
+        self._title_pending.add(session.id)
+        threading.Thread(
+            target=self._generate_title,
+            args=(session.id, first),
+            daemon=True,
+        ).start()
+
+    def _generate_title(self, session_id: str, first_message: str) -> None:
+        prompt = (
+            "Write a short title for this conversation. Reply with the title only, "
+            "2 to 6 words, no quotes, no period.\n\nFirst message:\n"
+            + first_message.strip()[:600]
+        )
+        body = {
+            "model": "raon-1-mini",
+            "messages": [
+                {"role": "system", "content": "You write concise conversation titles."},
+                {"role": "user", "content": prompt},
+            ],
+            "stream": False,
+            "temperature": 0.3,
+            "top_p": 0.9,
+            "top_k": 20,
+            "max_tokens": 24,
+            "reasoning_effort": "none",
+            "reasoning_format": "auto",
+        }
+        try:
+            content, _, _ = self._complete_blocking(
+                body, body["messages"], self.config.host, int(self.config.port)
+            )
+        except Exception:
+            content = ""
+        finally:
+            self._title_pending.discard(session_id)
+        if content.strip():
+            self.q.put(("session_title", session_id, content))
 
     def _generate(self, payload: dict, host: str, port: int) -> None:
         url = f"http://{host}:{port}/v1/chat/completions"
@@ -1790,21 +2523,22 @@ class ChatApp:
         content = self._stream.get("content", "")
         reasoning = self._stream.get("reasoning", "")
         self._stream_dirty = False
-        self._redraw_stream()
         if not content.strip() and not reasoning.strip():
+            self._redraw_stream()
             self._append("(no output)\n", "error")
-        meta = self._format_stats(stats, stopped)
-        if meta:
-            self._append(meta + "\n", "meta", rtl=is_rtl(content) or is_rtl(reasoning))
-        if content.strip() or reasoning.strip():
+            meta = ""
+        else:
+            meta = self._format_stats(stats, stopped)
             self.history.append({
                 "role": "assistant",
                 "content": content,
                 "reasoning": reasoning,
                 "meta": meta,
+                "tools": list(getattr(self, "_tool_log", [])),
             })
-        else:
             self._render_all()
+            self._save_session()
+            self._refresh_session_list()
         self.generating = False
         self.send_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
@@ -1818,6 +2552,8 @@ class ChatApp:
             self.status_var.set("Stopped." if stopped else "Ready.")
         self.stats_var.set(meta)
         self.input.focus_set()
+        if not stopped:
+            self._maybe_generate_title()
         if self._pending_new_chat:
             self._pending_new_chat = False
             self.root.after(10, self.new_chat)
@@ -1885,11 +2621,21 @@ class ChatApp:
             self._pending_new_chat = True
             self.stop_generation()
             return
-        self.history.clear()
+        current = getattr(self, "session", None)
+        if current is not None and not current.is_empty:
+            self._save_session()
+        if current is None or not current.is_empty:
+            self.session = self.sessions.create(self.config.mode)
+            self.config.last_session_id = self.session.id
+            save_config(self.config)
+        self.history = self.session.messages
+        self.histories[self.config.mode] = self.history
         self._session_new_memories = []
+        self._tool_log = []
         self._stream = self._blank_stream()
         self._render_all()
         self._update_examples()
+        self._refresh_session_list()
         self.stats_var.set("")
         mode_label = MODE_LABELS.get(self.config.mode, "Chat")
         self.status_var.set(f"New {mode_label} conversation. Memory is kept.")
@@ -1955,6 +2701,7 @@ class ChatApp:
             self.stop_server(quiet=True)
         try:
             self._read_gen_settings()
+            self._save_session()
             self.config.window_geometry = self.root.geometry()
             save_config(self.config)
         except tk.TclError:
@@ -2101,9 +2848,30 @@ class ChatApp:
 
 MODES
   Chat   conversation, ideas and everyday questions.
-  Work   code, analysis, writing and planning.
+  Work   code, analysis, writing and planning. With Agent mode on, Raonix can
+         inspect and edit files, create folders, search, and run commands inside
+         one workspace folder — hands free, not just suggesting code.
   Both modes share one persistent memory (Memory button). Facts you mention are
   saved locally and used again in later sessions, across both modes.
+
+SESSIONS
+  Every conversation is saved automatically in the left sidebar. Click one to
+  reopen it, use the search box to filter, and right-click a row to rename or
+  delete it. On the first exchange Raonix asks the local model for a short title.
+  Chat and Work can be switched at any time; the current conversation keeps its
+  history and only the mode changes.
+
+AGENT MODE (Work)
+  Pick a workspace with the “Workspace” link under the composer. Raonix can then
+  list and read files, write and append, create folders, move and delete, search
+  with globs or regex, and run shell commands. Destructive system commands are
+  blocked, paths are locked inside the workspace, and command output is capped.
+  Every tool call is shown in the chat with a ✓ or ✗ result.
+
+MARKDOWN
+  Replies are rendered, not dumped as plain text: headings, bold/italic, lists,
+  quotes, links, fenced code with a language label, inline code, and pipe tables.
+  If a reply is entirely code without a fence, Raonix detects it and formats it.
 
 MODEL
   {model_name}
@@ -2147,8 +2915,8 @@ MEMORY & PRIVACY
   Memory lives in ~/.config/raonix/memory.json and is used only by this app.
   Nothing is uploaded. Use the Memory button to review, add or forget entries.
   Turn automatic learning off if you prefer to save facts manually (right-click
-  a message -> Remember selection). New chat keeps memory but clears the visible
-  conversation for the current mode.
+  a message -> Remember selection). Starting a new chat keeps memory but opens a
+  new saved session.
 
 LANGUAGES
   Persian and Arabic text is shaped and right-aligned in the chat and input.

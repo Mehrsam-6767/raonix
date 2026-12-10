@@ -18,6 +18,16 @@ KRAFTON's llama.cpp fork, then talks to it over the OpenAI-compatible API.
 - **Two modes, one memory** — *Chat* for conversation and everyday questions,
   *Work* for code, analysis, writing and planning. Both share the same persistent
   memory, so Raonix remembers your name, preferences and projects after you close it.
+- **Agent mode that acts** — in Work mode, Raonix can inspect files, write and edit,
+  create folders, search, and run commands inside a workspace you choose. Every
+  tool call is shown with a ✓ or ✗ result, destructive commands are blocked, and
+  paths are locked inside the workspace.
+- **Saved conversations with AI names** — every chat is stored automatically in
+  the sidebar. The local model gives each session a short title after the first
+  reply. Search, rename and delete are built in.
+- **Rendered answers** — headings, bold/italic, lists, quotes, links, fenced code
+  with a language label, inline code, and pipe tables are formatted automatically.
+  Bare code is detected and fenced even when the model forgets.
 - **Reasoning you can dial** — `None`, `Low`, `Medium`, `High`, `XHigh` or `Max`,
   applied per message using Raon's reasoning-effort steering.
 - **Zero setup in the UI** — sampling values from the model card are applied
@@ -47,6 +57,47 @@ sudo apt install python3 python3-tk git cmake build-essential curl
 ```
 
 ### Install
+
+Prebuilt desktop installers are attached to the
+[latest release](https://github.com/Mehrsam-6767/raonix/releases/latest):
+
+| Platform | File | Install |
+| --- | --- | --- |
+| **Linux** (Debian/Ubuntu) | `Raonix-<version>-amd64.deb` | `sudo apt install ./Raonix-<version>-amd64.deb` |
+| **macOS** (Apple silicon / Intel) | `Raonix-<version>.dmg` | Open the DMG, drag **Raonix** to Applications |
+| **Windows** (64-bit) | `Raonix-<version>-Setup.exe` | Run the installer |
+
+Each installer bundles a `llama-server` built natively for that platform. The
+16 GB GGUF is not inside the installer; Raonix downloads it on first launch with
+the **Download model** button, or you can place it in `models/` yourself (see
+[The model](#the-model)).
+
+## The model
+
+The IQ4_XS weights are 16.2 GB, which is far above GitHub's 100 MB file limit and
+its 2 GB release-asset limit. The repository therefore does not store the GGUF
+directly. There are two supported paths:
+
+1. **Let Raonix fetch it.** On first launch, click **Download model**. The download
+   resumes if interrupted and is verified against the SHA-256 below.
+2. **Use the release parts.** The release page includes the GGUF split into
+   `< 2 GB` parts plus `SHA256SUMS`. Download the parts, then:
+
+   ```bash
+   ./scripts/join-model.sh ~/Downloads/model-parts
+   ```
+
+   The script checks every part and the final file before moving it into `models/`.
+
+```text
+raon-1-mini-IQ4_XS.gguf
+SHA-256 15d2fca1851f66296d29f2d0db39d9a09762c78a76209cd28c4f4e9ce29e38ff
+```
+
+You can also mirror the file yourself: put any Raon-1 mini GGUF in `models/` and
+choose it in **Settings**.
+
+## Build from source
 
 ```bash
 git clone https://github.com/Mehrsam-6767/raonix.git
@@ -82,11 +133,44 @@ when the server is ready.
 | Mode | Best for | Presence penalty |
 | --- | --- | --- |
 | **Chat** | Conversation, ideas, explanations, everyday questions | `1.5` |
-| **Work** | Code, math, analysis, writing, planning | `0` |
+| **Work** | Code, math, analysis, writing, planning, agent tasks | `0` |
 
-Mode is saved and applies immediately. Conversations are kept per mode for the
-session; **New chat** clears the visible conversation in the current mode but
-keeps shared memory.
+Mode is saved and applies immediately. You can switch Chat ↔ Work at any time,
+even mid-conversation; the history is kept and only the mode changes.
+
+### Agent mode (Work)
+
+Agent mode turns Work into a hands-free assistant. Choose a workspace folder with
+the **Workspace** link under the composer, then ask for an outcome:
+
+> *"Create a small Flask app in `app.py`, add a requirements file, and run it once to check it starts."*
+
+Raonix will list and read files, write or append, create folders, move and delete,
+search with globs or regex, and run shell commands. Each step is shown in the chat.
+Safety rails:
+
+- All paths are relative to the workspace and cannot escape it.
+- Dangerous commands (`sudo`, `mkfs`, `dd if=`, `rm -rf .`, piping the internet into
+  a shell, `git reset --hard`, and similar) are blocked.
+- Command output and file reads are capped before they go back to the model.
+- Agent mode can be turned off with the checkbox above the composer.
+
+## Sessions
+
+Every conversation is saved under `~/.config/raonix/sessions/`. The sidebar lists
+recent chats, newest first. Click a row to reopen it, type in the search box to
+filter, and right-click for **Rename** or **Delete**. After the first reply the
+local model suggests a short title; the fallback is derived from your first
+message, so you never see an untitled chat.
+
+## Rendered replies
+
+Assistant messages are rendered as Markdown: headings, emphasis, lists, quotes,
+links, fenced code blocks with a language label, inline code, and pipe tables.
+If a reply is entirely code but the model forgot the fence, Raonix detects it and
+formats it as code. Table borders are drawn with box characters and code uses a
+monospace font, so answers read like a modern chat app rather than a terminal
+dump.
 
 ## Shared memory
 
@@ -141,14 +225,22 @@ args) offer to restart the server.
 raonix/
 ├── raonix.py                 # the app (stdlib + Tkinter)
 ├── raonix_rtl.py             # Arabic/Persian shaping + bidi helpers
+├── raonix_sessions.py        # saved conversations + AI titles
+├── raonix_agent.py           # workspace tools for Agent mode
+├── raonix_markdown.py        # Markdown/code/table renderer
+├── raonix_download.py        # resumable, checksum-verified GGUF download
 ├── raonix.sh                 # launcher
 ├── raonix.desktop            # shortcut template
 ├── assets/                   # icon, mark, wordmark, screenshot
 ├── models/                   # GGUF weights (ignored by git)
 ├── runtime/                  # llama.cpp checkout / build (ignored by git)
+├── packaging/                # installable-app builders (deb, dmg, exe)
+├── tests/                    # headless unit tests
 ├── scripts/
 │   ├── setup.sh              # one-time setup
 │   ├── download-model.sh     # resumable, checksum-verified download
+│   ├── split-model.sh        # split the GGUF for release assets
+│   ├── join-model.sh         # verify and reassemble release parts
 │   ├── build-server.sh       # build KRAFTON llama.cpp fork
 │   └── install-desktop.sh    # desktop shortcut installer
 ├── LICENSE

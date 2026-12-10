@@ -18,11 +18,13 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install Tkinter
         run: sudo apt-get update && sudo apt-get install -y python3-tk
-      - name: Byte-compile the app
-        run: python -m py_compile raonix.py
+      - name: Byte-compile every module
+        run: python -m py_compile raonix.py raonix_rtl.py raonix_sessions.py raonix_agent.py raonix_markdown.py raonix_download.py
+      - name: Unit tests (no display)
+        run: python -m unittest discover -s tests -v
       - name: Check shell scripts
         run: |
-          for script in raonix.sh scripts/*.sh; do bash -n "$script"; done
+          for script in raonix.sh scripts/*.sh packaging/*.sh; do bash -n "$script"; done
       - name: Validate desktop entry
         run: |
           sudo apt-get install -y desktop-file-utils
