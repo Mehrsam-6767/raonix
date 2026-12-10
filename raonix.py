@@ -2781,7 +2781,7 @@ class ChatApp:
                     FORK_URL, str(destination),
                 ], cwd=None)
             self._run_build_cmd([
-                "cmake", "-B", str(destination / "build"),
+                "cmake", "-S", str(destination), "-B", str(destination / "build"),
                 "-DCMAKE_BUILD_TYPE=Release", "-DLLAMA_CURL=OFF",
                 "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF",
                 "-DLLAMA_BUILD_SERVER=ON",

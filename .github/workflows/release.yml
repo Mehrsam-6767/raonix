@@ -20,7 +20,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runtime/llama.cpp
-          key: llama-server-linux-raon-1-mini-v1
+          key: llama-server-linux-raon-1-mini-v2
       - name: Build llama-server
         run: |
           chmod +x scripts/build-server.sh
@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runtime/llama.cpp
-          key: llama-server-macos-raon-1-mini-v1
+          key: llama-server-macos-raon-1-mini-v2
       - name: Build llama-server
         run: |
           chmod +x scripts/build-server.sh
@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runtime/llama.cpp
-          key: llama-server-windows-raon-1-mini-v1
+          key: llama-server-windows-raon-1-mini-v2
       - name: Build llama-server
         shell: pwsh
         run: |
@@ -82,7 +82,7 @@ jobs:
             New-Item -ItemType Directory -Force runtime | Out-Null
             git clone --branch raon-1-mini --depth 1 https://github.com/krafton-ai/llama.cpp runtime/llama.cpp
           }
-          cmake -B runtime/llama.cpp/build -G "Visual Studio 17 2022" -A x64 `
+          cmake -S runtime/llama.cpp -B runtime/llama.cpp/build -G "Visual Studio 17 2022" -A x64 `
             -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF `
             -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON
           cmake --build runtime/llama.cpp/build --config Release --target llama-server --parallel
@@ -113,6 +113,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}
           generate_release_notes: true
           files: |
             artifacts/**/*.deb

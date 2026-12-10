@@ -35,7 +35,7 @@ GEN_ARGS=()
 if [[ -n "${RAONIX_CMAKE_GENERATOR:-}" ]]; then
   GEN_ARGS=(-G "$RAONIX_CMAKE_GENERATOR")
 fi
-cmake -B "$SRC/build" "${GEN_ARGS[@]}" \
+cmake -S "$SRC" -B "$SRC/build" "${GEN_ARGS[@]}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DLLAMA_CURL=OFF \
   -DLLAMA_BUILD_TESTS=OFF \
