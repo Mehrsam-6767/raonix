@@ -9,7 +9,6 @@ venv/
 models/*.gguf
 models/*.bin
 models/*.part
-models/SHA256SUMS
 
 # Local llama.cpp checkout / build output
 runtime/llama.cpp/
