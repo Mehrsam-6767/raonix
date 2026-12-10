@@ -5,6 +5,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 MODEL_DIR="$ROOT/models"
 MODEL="${1:-${RAONIX_MODEL:-raon-1-mini-IQ4_XS.gguf}}"
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
 BASE="https://huggingface.co/KRAFTON/Raon-1-mini-gguf/resolve/main"
 
 case "$MODEL" in
@@ -25,7 +29,7 @@ esac
 mkdir -p "$MODEL_DIR"
 TARGET="$MODEL_DIR/$MODEL"
 
-if [[ -f "$TARGET" ]] && [[ -z "$SHA256" || "$(sha256sum "$TARGET" | cut -d' ' -f1)" == "$SHA256" ]]; then
+if [[ -f "$TARGET" ]] && [[ -z "$SHA256" || "$(sha256 "$TARGET" | cut -d' ' -f1)" == "$SHA256" ]]; then
   echo "Model already present: $TARGET"
   exit 0
 fi
@@ -48,7 +52,7 @@ curl "${CURL_ARGS[@]}" "$BASE/$MODEL?download=true"
 
 if [[ -n "$SHA256" ]]; then
   echo "Verifying checksum..."
-  ACTUAL="$(sha256sum "$TARGET.part" | cut -d' ' -f1)"
+  ACTUAL="$(sha256 "$TARGET.part" | cut -d' ' -f1)"
   if [[ "$ACTUAL" != "$SHA256" ]]; then
     rm -f "$TARGET.part"
     echo "Checksum mismatch. Expected $SHA256, got $ACTUAL." >&2

@@ -12,6 +12,10 @@ MODEL="${1:-$ROOT/models/raon-1-mini-IQ4_XS.gguf}"
 OUT="$ROOT/dist/model-parts"
 CHUNK="${RAONIX_CHUNK:-1900M}"
 
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+
 if [[ ! -f "$MODEL" ]]; then
   echo "Model not found: $MODEL" >&2
   echo "Download it first with ./scripts/download-model.sh" >&2
@@ -25,8 +29,8 @@ echo "Splitting $(basename "$MODEL") into $CHUNK parts…"
 split -b "$CHUNK" -d -a 2 --additional-suffix=".part" "$MODEL" "$OUT/$(basename "$MODEL")."
 (
   cd "$OUT"
-  sha256sum ./*.part > SHA256SUMS
-  sha256sum "$MODEL" | awk '{print $1"  '$(basename "$MODEL")'"}' > MODEL.sha256
+  sha256 ./*.part > SHA256SUMS
+  sha256 "$MODEL" | awk '{print $1"  '$(basename "$MODEL")'"}' > MODEL.sha256
 )
 echo
 echo "Wrote $(ls "$OUT"/*.part | wc -l) parts to $OUT"
