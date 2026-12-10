@@ -1790,10 +1790,16 @@ class ChatApp:
         lib_path = str(binary.parent)
         if os.name == "nt":
             env["PATH"] = lib_path + os.pathsep + env.get("PATH", "")
-        elif env.get("LD_LIBRARY_PATH"):
-            env["LD_LIBRARY_PATH"] = lib_path + ":" + env["LD_LIBRARY_PATH"]
         else:
-            env["LD_LIBRARY_PATH"] = lib_path
+            if env.get("LD_LIBRARY_PATH"):
+                env["LD_LIBRARY_PATH"] = lib_path + ":" + env["LD_LIBRARY_PATH"]
+            else:
+                env["LD_LIBRARY_PATH"] = lib_path
+            if sys.platform == "darwin":
+                if env.get("DYLD_LIBRARY_PATH"):
+                    env["DYLD_LIBRARY_PATH"] = lib_path + ":" + env["DYLD_LIBRARY_PATH"]
+                else:
+                    env["DYLD_LIBRARY_PATH"] = lib_path
         popen_kwargs = dict(
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", bufsize=1,

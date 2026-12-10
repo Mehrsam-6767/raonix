@@ -53,6 +53,14 @@ python3 -m PyInstaller \
   --distpath dist --workpath build/pyinstaller \
   raonix.py
 
+# Give the bundled server and dylibs a relative lookup path.
+if command -v install_name_tool >/dev/null 2>&1 && [[ -d runtime/bin ]]; then
+  for target in runtime/bin/*.dylib runtime/bin/llama-server; do
+    [[ -e "$target" ]] || continue
+    install_name_tool -add_rpath "@loader_path" "$target" >/dev/null 2>&1 || true
+  done
+fi
+
 RES="dist/Raonix.app/Contents/Resources"
 mkdir -p "$RES"
 if [[ -d runtime/bin ]]; then
