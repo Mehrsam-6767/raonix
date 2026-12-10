@@ -7,7 +7,7 @@ Raonix can fetch the model for you:
 
 - Open the app and click **Download model** on the first launch, or
 - run `../scripts/download-model.sh` from a terminal, or
-- download the split parts from the latest release and run
+- download the nine split parts from the latest release and run
   `../scripts/join-model.sh <folder-with-parts>`.
 
 Recommended file:

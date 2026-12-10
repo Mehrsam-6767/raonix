@@ -96,14 +96,22 @@ directly. There are two supported paths:
 
 1. **Let Raonix fetch it.** On first launch, click **Download model**. The download
    resumes if interrupted and is verified against the SHA-256 below.
-2. **Place it yourself.** Download `raon-1-mini-IQ4_XS.gguf` from the official
+2. **Use the release parts.** The latest release includes the GGUF split into
+   nine `< 2 GB` assets plus `SHA256SUMS` and `MODEL.sha256`. Download them into
+   one folder, then run:
+
+   ```bash
+   ./scripts/join-model.sh ~/Downloads/model-parts
+   ```
+
+   The script checks every part and the final file before moving it into `models/`.
+3. **Place it yourself.** Download `raon-1-mini-IQ4_XS.gguf` from the official
    Hugging Face repository, put it in `models/`, and choose it in **Settings**.
 
-The official weights stay at
-[KRAFTON/Raon-1-mini-gguf](https://huggingface.co/KRAFTON/Raon-1-mini-gguf); this
-repository does not duplicate a 16 GB binary. For offline mirrors,
-`./scripts/split-model.sh` produces `< 2 GB` parts and
-`./scripts/join-model.sh <folder>` verifies and reassembles them.
+The weights come from
+[KRAFTON/Raon-1-mini-gguf](https://huggingface.co/KRAFTON/Raon-1-mini-gguf). The
+release stores them as parts because GitHub limits a single asset to 2 GB.
+`./scripts/split-model.sh` recreates the parts for an offline mirror.
 
 ```text
 raon-1-mini-IQ4_XS.gguf
