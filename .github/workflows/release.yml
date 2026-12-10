@@ -76,11 +76,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install OpenCL (Intel/AMD integrated GPU support)
-        continue-on-error: true
-        run: choco install intel-opencl-sdk --no-progress -y
       - uses: ilammy/msvc-dev-cmd@v1
-      - name: Build llama-server (OpenCL)
+      - name: Build llama-server (OpenCL; falls back to CPU if headers missing)
         shell: pwsh
         env:
           RAONIX_GPU_BACKEND: opencl
