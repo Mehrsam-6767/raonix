@@ -68,7 +68,14 @@ cp README.md LICENSE THIRD_PARTY_NOTICES.md "$RES/" 2>/dev/null || true
 
 codesign --force --deep --sign - "dist/Raonix.app" >/dev/null 2>&1 || true
 
-hdiutil create -volname "Raonix $VERSION" -srcfolder "dist/Raonix.app" \
+# A proper drag-to-Applications window.
+STAGE="build/dmg"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+cp -a "dist/Raonix.app" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+
+hdiutil create -volname "Raonix $VERSION" -srcfolder "$STAGE" \
   -ov -format UDZO "dist/Raonix-${VERSION}.dmg"
 
 echo

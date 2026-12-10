@@ -1796,7 +1796,8 @@ class ChatApp:
             env["LD_LIBRARY_PATH"] = lib_path
         popen_kwargs = dict(
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1, cwd=str(binary.parent), env=env,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+            cwd=str(binary.parent), env=env,
         )
         if os.name == "nt":
             popen_kwargs["creationflags"] = getattr(
@@ -2802,7 +2803,7 @@ class ChatApp:
         process = subprocess.Popen(
             cmd, cwd=str(cwd) if cwd else None,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
         )
         self._build_proc = process
         try:

@@ -64,11 +64,12 @@ Prebuilt desktop installers are attached to the
 | Platform | File | Install |
 | --- | --- | --- |
 | **Linux** (Debian/Ubuntu) | `Raonix-<version>-amd64.deb` | `sudo apt install ./Raonix-<version>-amd64.deb` |
-| **macOS** (Apple silicon / Intel) | `Raonix-<version>.dmg` | Open the DMG, drag **Raonix** to Applications |
+| **macOS** (Apple silicon) | `Raonix-<version>.dmg` | Open the DMG, drag **Raonix** to Applications |
 | **Windows** (64-bit) | `Raonix-<version>-Setup.exe` | Run the installer |
 
-Each installer bundles a `llama-server` built natively for that platform. The
-16 GB GGUF is not inside the installer; Raonix downloads it on first launch with
+Each installer bundles a `llama-server` built natively for that platform. On macOS
+the app is ad-hoc signed, so the first launch may need right-click → **Open**.
+The 16 GB GGUF is not inside the installer; Raonix downloads it on first launch with
 the **Download model** button, or you can place it in `models/` yourself (see
 [The model](#the-model)).
 

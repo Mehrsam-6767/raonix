@@ -96,7 +96,7 @@ Architecture: ${ARCH}
 Installed-Size: ${SIZE}
 Maintainer: Mehrsam Jafarian <mehrsam.jafarian@icloud.com>
 Homepage: https://github.com/Mehrsam-6767/raonix
-Depends: python3 (>= 3.10), python3-tk, libc6
+Depends: python3 (>= 3.10), python3-tk, libc6, libstdc++6, libgomp1, libssl3 | libssl1.1
 Recommends: fonts-noto-core, fonts-noto-mono
 Description: Private local AI chat and agent workspace
  Raonix is a polished desktop client for Raon-1 mini. It offers Chat and Work
