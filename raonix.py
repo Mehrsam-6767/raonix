@@ -209,9 +209,9 @@ class AppConfig:
     server_bin: str = ""
     host: str = "127.0.0.1"
     port: int = 8099
-    ctx_size: int = 24000
+    ctx_size: int = 64000
     threads: int = 8
-    gpu_layers: int = 0
+    gpu_layers: int = 999
     auto_start: bool = True
     system_prompt: str = ""
     mode: str = "chat"
@@ -219,7 +219,7 @@ class AppConfig:
     temperature: float = 1.0
     top_p: float = 0.95
     top_k: int = 20
-    max_tokens: int = 4096
+    max_tokens: int = 4000
     presence_penalty: float = 1.5
     frequency_penalty: float = 0.0
     repeat_penalty: float = 1.0
@@ -228,41 +228,16 @@ class AppConfig:
     auto_memory: bool = True
     reasoning_budget: int = -1
     extra_server_args: str = ""
-    window_geometry: str = "1150x820"
+    window_geometry: str = "1000x700"
     last_session_id: str = ""
     work_agent: bool = True
     workspace_dir: str = ""
+    pet_style: str = "classic"
+    pet_enabled: bool = True
 
 
 def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
-
-
-def human_bytes(num: float) -> str:
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if abs(num) < 1024.0:
-            return f"{num:.1f} {unit}"
-        num /= 1024.0
-    return f"{num:.1f} PiB"
-
-
-def available_ram() -> int | None:
-    """Best-effort available RAM in bytes (Linux /proc, then sysconf)."""
-    try:
-        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) * 1024
-    except OSError:
-        pass
-    try:
-        pages = os.sysconf("SC_AVPHYS_PAGES")
-        size = os.sysconf("SC_PAGE_SIZE")
-        if pages > 0 and size > 0:
-            return pages * size
-    except (ValueError, OSError, AttributeError):
-        pass
-    return None
 
 
 def port_in_use(host: str, port: int, timeout: float = 0.35) -> bool:
@@ -590,6 +565,219 @@ class MemoryStore:
         return "\n".join(lines)
 
 
+# ----------------------------------------------------------- work pet -----
+
+PET_STYLES = {
+    "classic": {"head": "#0f766e", "ear": "#0d5c55", "eye": "#ffffff", "pupil": "#0f766e",
+                "mouth": "#ffffff", "body": "#0f766e", "accent": "#14b8a6"},
+    "neon": {"head": "#7c3aed", "ear": "#5b21b6", "eye": "#ffffff", "pupil": "#7c3aed",
+             "mouth": "#ffffff", "body": "#7c3aed", "accent": "#a855f7"},
+    "retro": {"head": "#d97706", "ear": "#b45309", "eye": "#ffffff", "pupil": "#d97706",
+              "mouth": "#ffffff", "body": "#d97706", "accent": "#f59e0b"},
+    "minimal": {"head": "#64748b", "ear": "#475569", "eye": "#ffffff", "pupil": "#64748b",
+                "mouth": "#ffffff", "body": "#64748b", "accent": "#94a3b8"},
+}
+PET_STYLE_NAMES = ("Classic", "Neon", "Retro", "Minimal")
+
+
+class PetCanvas(tk.Canvas):
+    """A tiny animated pet that keeps you company in Work mode.
+
+    Click it to cycle through iconic styles. Its eyes blink, look around
+    and react while Raonix is thinking.
+    """
+
+    def __init__(self, parent, style="classic", size=108, bg=SIDEBAR_BG,
+                 on_style_change=None, **kwargs):
+        super().__init__(parent, width=size, height=size, highlightthickness=0,
+                         bg=bg, **kwargs)
+        self.size = size
+        self.style_key = style
+        self.style = PET_STYLES.get(style, PET_STYLES["classic"])
+        self.generating = False
+        self.eye_open = True
+        self.pupil_dx = 0
+        self.pupil_dy = 0
+        self.cx = size / 2
+        self.cy = size / 2 + 2
+        self.head_r = size * 0.34
+        self._ids = {}
+        self.blink_job = None
+        self.look_job = None
+        self.on_style_change = on_style_change
+        self.bind("<Button-1>", lambda _e: self.cycle_style())
+        self._draw()
+        self._schedule_blink()
+        self._schedule_look()
+
+    # ---- drawing -------------------------------------------------------
+    def _colors(self):
+        return self.style
+
+    def _clear(self):
+        self.delete("all")
+        self._ids = {}
+
+    def _draw(self):
+        c = self._colors()
+        s = self.size
+        self._clear()
+        # body
+        self._ids["body"] = self.create_oval(
+            s * 0.30, s * 0.62, s * 0.70, s * 0.94,
+            fill=c["body"], outline="",
+        )
+        # head
+        self._ids["head"] = self.create_oval(
+            self.cx - self.head_r, self.cy - self.head_r,
+            self.cx + self.head_r, self.cy + self.head_r,
+            fill=c["head"], outline="",
+        )
+        # ears
+        ear = self.head_r * 0.55
+        self.create_polygon(
+            self.cx - self.head_r * 0.9, self.cy - self.head_r * 0.55,
+            self.cx - self.head_r * 0.25, self.cy - self.head_r * 1.05,
+            self.cx - self.head_r * 0.05, self.cy - self.head_r * 0.5,
+            fill=c["ear"], outline="",
+        )
+        self.create_polygon(
+            self.cx + self.head_r * 0.9, self.cy - self.head_r * 0.55,
+            self.cx + self.head_r * 0.25, self.cy - self.head_r * 1.05,
+            self.cx + self.head_r * 0.05, self.cy - self.head_r * 0.5,
+            fill=c["ear"], outline="",
+        )
+        # eyes (white)
+        ex = self.head_r * 0.42
+        ey = self.cy - self.head_r * 0.18
+        er = self.head_r * 0.17
+        self._ids["eye_l"] = self.create_oval(
+            self.cx - ex - er, ey - er, self.cx - ex + er, ey + er,
+            fill=c["eye"], outline="",
+        )
+        self._ids["eye_r"] = self.create_oval(
+            self.cx + ex - er, ey - er, self.cx + ex + er, ey + er,
+            fill=c["eye"], outline="",
+        )
+        # pupils
+        pr = er * 0.5
+        self._ids["pupil_l"] = self.create_oval(
+            self.cx - ex - pr + self.pupil_dx, ey - pr + self.pupil_dy,
+            self.cx - ex + pr + self.pupil_dx, ey + pr + self.pupil_dy,
+            fill=c["pupil"], outline="",
+        )
+        self._ids["pupil_r"] = self.create_oval(
+            self.cx + ex - pr + self.pupil_dx, ey - pr + self.pupil_dy,
+            self.cx + ex + pr + self.pupil_dx, ey + pr + self.pupil_dy,
+            fill=c["pupil"], outline="",
+        )
+        # mouth
+        self._ids["mouth"] = self.create_arc(
+            self.cx - er * 0.9, ey + er * 0.5,
+            self.cx + er * 0.9, ey + er * 1.35,
+            start=200, extent=140, style="arc",
+            width=max(2, int(s * 0.03)), outline=c["mouth"],
+        )
+        # accent shine on head
+        self.create_oval(
+            self.cx - self.head_r * 0.35, self.cy - self.head_r * 0.65,
+            self.cx - self.head_r * 0.12, self.cy - self.head_r * 0.42,
+            fill=c["accent"], outline="",
+        )
+
+    def _move_pupils(self, dx, dy):
+        self.pupil_dx = dx
+        self.pupil_dy = dy
+        pr = self.head_r * 0.17 * 0.5
+        ex = self.head_r * 0.42
+        ey = self.cy - self.head_r * 0.18
+        for side in ("l", "r"):
+            sign = -1 if side == "l" else 1
+            ox = self.cx - sign * ex
+            self.coords(f"pupil_{side}",
+                        ox - pr + self.pupil_dx, ey - pr + self.pupil_dy,
+                        ox + pr + self.pupil_dx, ey + pr + self.pupil_dy)
+
+    # ---- animation -----------------------------------------------------
+    def _schedule_blink(self):
+        if self.blink_job is not None:
+            self.after_cancel(self.blink_job)
+        delay = 3000 if self.generating else 2400
+        self.blink_job = self.after(delay, self._blink)
+
+    def _blink(self):
+        self.blink_job = None
+        if not self.winfo_exists():
+            return
+        self.eye_open = False
+        self._redraw_eyes(closed=True)
+        self.after(150, self._open_eyes)
+
+    def _open_eyes(self):
+        self.eye_open = True
+        self._redraw_eyes(closed=False)
+        self._schedule_blink()
+
+    def _redraw_eyes(self, closed=False):
+        c = self._colors()
+        s = self.size
+        ex = self.head_r * 0.42
+        ey = self.cy - self.head_r * 0.18
+        er = self.head_r * 0.17
+        for side, sign in (("l", -1), ("r", 1)):
+            ox = self.cx + sign * ex
+            if closed:
+                self.coords(f"eye_{side}",
+                            ox - er, ey - 2, ox + er, ey + 2)
+                self.itemconfigure(f"eye_{side}", fill=c["head"])
+            else:
+                self.coords(f"eye_{side}",
+                            ox - er, ey - er, ox + er, ey + er)
+                self.itemconfigure(f"eye_{side}", fill=c["eye"])
+
+    def _schedule_look(self):
+        if self.look_job is not None:
+            self.after_cancel(self.look_job)
+        delay = 900 if self.generating else 1700
+        self.look_job = self.after(delay, self._look)
+
+    def _look(self):
+        self.look_job = None
+        if not self.winfo_exists():
+            return
+        import random as _r
+        dx = _r.uniform(-6, 6)
+        dy = _r.uniform(-3, 3)
+        self._move_pupils(dx, dy)
+        self._schedule_look()
+
+    def set_generating(self, value: bool):
+        if self.generating == value:
+            return
+        self.generating = value
+        c = self._colors()
+        self.itemconfigure("mouth", outline=c["mouth"])
+        if value:
+            self._move_pupils(0, -2)
+            self._redraw_eyes(closed=False)
+            self.itemconfigure("mouth", outline=c["accent"], width=3)
+        else:
+            self._move_pupils(0, 0)
+            self.itemconfigure("mouth", width=max(2, int(self.size * 0.03)))
+        self._schedule_blink()
+        self._schedule_look()
+
+    def cycle_style(self):
+        keys = list(PET_STYLES.keys())
+        idx = keys.index(self.style_key) if self.style_key in keys else 0
+        nxt = keys[(idx + 1) % len(keys)]
+        self.style_key = nxt
+        self.style = PET_STYLES[nxt]
+        self._draw()
+        if self.on_style_change is not None:
+            self.on_style_change()
+
+
 class ChatApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -789,18 +977,6 @@ class ChatApp:
         tk.Label(inner, textvariable=self.mode_hint_var, bg=CARD, fg="#94a3b8",
                  font=(family, 8)).pack(side="right")
 
-        # --------------------------------------------------------- banner -----
-        self.banner = tk.Frame(main, bg="#fef3c7")
-        self.banner_label = tk.Label(
-            self.banner, text="", bg="#fef3c7", fg="#92400e", anchor="w",
-            justify="left", wraplength=980, font=(family, 9),
-        )
-        self.banner_label.pack(side="left", fill="x", expand=True, padx=(12, 6), pady=6)
-        tk.Button(
-            self.banner, text="×", command=self._hide_banner, bg="#fef3c7",
-            fg="#92400e", relief="flat", bd=0, font=(family, 11),
-        ).pack(side="right", padx=8)
-
         # ----------------------------------------------------------- chat -----
         body = tk.Frame(main, bg=BG)
         body.rowconfigure(0, weight=1)
@@ -923,6 +1099,7 @@ class ChatApp:
         self._update_workspace_button()
         self._refresh_session_list()
         self._render_all()
+        self._toggle_pet_visibility()
 
     def _build_sidebar(self) -> None:
         family = self.ui_font
@@ -1028,6 +1205,19 @@ class ChatApp:
             footer, text=f"v{APP_VERSION} · private & offline", bg=SIDEBAR_BG,
             fg="#6b7280", font=(family, 8), anchor="w",
         ).pack(fill="x", pady=(8, 0))
+
+        # Work-mode pet (shown only in Work mode).
+        self.pet_frame = tk.Frame(footer, bg=SIDEBAR_BG)
+        self.pet_canvas = PetCanvas(
+            self.pet_frame, style=self.config.pet_style, size=108, bg=SIDEBAR_BG,
+            on_style_change=self._save_pet_style,
+        )
+        self.pet_canvas.pack(pady=(6, 0))
+        tk.Label(
+            self.pet_frame, text="Work pet — click to restyle", bg=SIDEBAR_BG,
+            fg="#9ca3af", font=(family, 8), anchor="center",
+        ).pack()
+        self.pet_frame.pack_forget()
 
     def _refresh_session_list(self) -> None:
         frame = getattr(self, "session_list_frame", None)
@@ -1315,6 +1505,7 @@ class ChatApp:
         self.histories[mode] = self.history
         self._save_session()
         self._apply_sampling()
+        self._read_gen_settings()
         self._update_mode_buttons()
         self.mode_hint_var.set(MODE_TAGLINES.get(mode, ""))
         self._build_examples()
@@ -1325,6 +1516,25 @@ class ChatApp:
         self.stats_var.set("")
         self.status_var.set(f"{MODE_LABELS[mode]} mode. {MODE_TAGLINES[mode]}")
         self.input.focus_set()
+        self._toggle_pet_visibility()
+
+    def _toggle_pet_visibility(self) -> None:
+        if not hasattr(self, "pet_frame"):
+            return
+        if self.config.mode == MODE_WORK and bool(getattr(self.config, "pet_enabled", True)):
+            self.pet_frame.pack(fill="x", pady=(10, 0))
+        else:
+            self.pet_frame.pack_forget()
+
+    def _save_pet_style(self) -> None:
+        if hasattr(self, "pet_canvas"):
+            self.config.pet_style = self.pet_canvas.style_key
+            save_config(self.config)
+
+    def _set_pet_generating(self, value: bool) -> None:
+        if not hasattr(self, "pet_canvas"):
+            return
+        self.pet_canvas.set_generating(value)
 
     def _set_mode_buttons_enabled(self, enabled: bool) -> None:
         if not hasattr(self, "mode_buttons"):
@@ -1569,10 +1779,14 @@ class ChatApp:
         self._apply_sampling()
         try:
             ctx = int(self.config.ctx_size)
-            max_tokens = int(self.config.max_tokens)
         except (TypeError, ValueError):
-            ctx, max_tokens = 24000, 4096
-        self.config.max_tokens = max(128, min(max_tokens, max(256, ctx - 512)))
+            ctx = 64000
+        # Max answer tokens depend on the mode: tight for chat, up to ctx for work.
+        if self.config.mode == MODE_WORK:
+            default_max = ctx
+        else:
+            default_max = 4000
+        self.config.max_tokens = max(128, min(default_max, ctx))
 
     def _apply_sampling(self) -> None:
         self.config.temperature = 1.0
@@ -1596,49 +1810,19 @@ class ChatApp:
         self._apply_sampling()
         save_config(self.config)
         self._update_model_label()
-        self._update_ram_banner()
         self._update_memory_button()
 
     def _update_model_label(self) -> None:
         model = resolve_model(self.config.model_path)
         button = getattr(self, "download_btn", None)
         if model is None:
-            self.model_var.set("No model found — download it once, or open Settings")
+            self.model_var.set("Model: not set")
             if button is not None and not button.winfo_ismapped():
                 button.pack(side="left", padx=4, before=self.start_btn)
             return
         if button is not None and button.winfo_ismapped():
             button.pack_forget()
-        try:
-            size = human_bytes(model.stat().st_size)
-        except OSError:
-            size = ""
-        self.model_var.set(f"{model.name}  ·  {size}")
-
-    def _update_ram_banner(self) -> None:
-        model = resolve_model(self.config.model_path)
-        ram = available_ram()
-        if model is None or ram is None:
-            self.banner.pack_forget()
-            return
-        try:
-            size = model.stat().st_size
-        except OSError:
-            self.banner.pack_forget()
-            return
-        if size <= ram * 1.02:
-            self.banner.pack_forget()
-            return
-        self.banner_label.configure(
-            text=(
-                f"Large model: {human_bytes(size)} on {human_bytes(ram)} free memory. "
-                "It still works, but replies may be slow. Close other apps for speed."
-            )
-        )
-        self.banner.pack(fill="x", before=self.controls)
-
-    def _hide_banner(self) -> None:
-        self.banner.pack_forget()
+        self.model_var.set(f"Model: {model.name}")
 
     def _set_server_state(self, state: str, detail: str | None = None) -> None:
         colors = {"ready": "#16a34a", "loading": "#f59e0b", "error": "#dc2626", "stopped": "#9ca3af"}
@@ -2112,12 +2296,11 @@ class ChatApp:
             )
             return
         self._read_gen_settings()
-        if self.config.max_tokens >= self.config.ctx_size:
+        if self.config.max_tokens > self.config.ctx_size:
             messagebox.showwarning(
                 "Max tokens too high",
-                f"Max tokens ({self.config.max_tokens}) must be smaller than the "
-                f"server context size ({self.config.ctx_size}). Lower Max tokens or "
-                "raise the context size in Settings and restart the server.",
+                f"Max tokens ({self.config.max_tokens}) must be smaller than or equal to "
+                f"the server context size ({self.config.ctx_size}).",
             )
             return
         self._session_new_memories = []
@@ -2137,6 +2320,7 @@ class ChatApp:
         self._append(text + "\n", "user")
         self._begin_assistant()
         self.generating = True
+        self._set_pet_generating(True)
         self.stop_requested.clear()
         self.send_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
@@ -2547,6 +2731,7 @@ class ChatApp:
             self._save_session()
             self._refresh_session_list()
         self.generating = False
+        self._set_pet_generating(False)
         self.send_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
         self.show_reasoning_check.configure(state="normal")
@@ -2569,6 +2754,7 @@ class ChatApp:
         if not self.generating:
             return
         self.generating = False
+        self._set_pet_generating(False)
         self._stream_dirty = False
         self.send_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
@@ -3160,14 +3346,7 @@ class SettingsDialog(tk.Toplevel):
         self.server_var = tk.StringVar(value=cfg.server_bin)
         self.host_var = tk.StringVar(value=cfg.host)
         self.port_var = tk.IntVar(value=int(cfg.port))
-        self.ctx_var = tk.IntVar(value=int(cfg.ctx_size))
-        self.threads_var = tk.IntVar(value=int(cfg.threads))
-        self.gpu_var = tk.IntVar(value=int(cfg.gpu_layers))
         self.auto_var = tk.BooleanVar(value=bool(cfg.auto_start))
-        self.keep_var = tk.BooleanVar(value=bool(cfg.keep_reasoning_history))
-        self.budget_var = tk.IntVar(value=int(cfg.reasoning_budget))
-        self.max_var = tk.IntVar(value=int(cfg.max_tokens))
-        self.extra_var = tk.StringVar(value=cfg.extra_server_args)
 
         outer = ttk.Frame(self, padding=12)
         outer.pack(fill="both", expand=True)
@@ -3195,27 +3374,12 @@ class SettingsDialog(tk.Toplevel):
         ttk.Spinbox(net, textvariable=self.port_var, from_=1, to=65535, width=7).pack(
             side="left", padx=(4, 0)
         )
-
-        perf = ttk.Frame(server_box)
-        perf.grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        ttk.Label(perf, text="Context").pack(side="left")
-        ttk.Spinbox(
-            perf, textvariable=self.ctx_var, from_=512, to=262144, increment=1024, width=8
-        ).pack(side="left", padx=(4, 14))
-        ttk.Label(perf, text="Threads").pack(side="left")
-        ttk.Spinbox(perf, textvariable=self.threads_var, from_=1, to=256, width=5).pack(
-            side="left", padx=(4, 14)
-        )
-        ttk.Label(perf, text="GPU layers").pack(side="left")
-        ttk.Spinbox(perf, textvariable=self.gpu_var, from_=0, to=999, width=5).pack(
-            side="left", padx=(4, 0)
-        )
         ttk.Checkbutton(
             server_box, text="Start the server automatically when the app opens",
             variable=self.auto_var,
-        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
-        prompt_box = ttk.LabelFrame(outer, text="Prompt & reasoning", padding=10)
+        prompt_box = ttk.LabelFrame(outer, text="System prompt", padding=10)
         prompt_box.pack(fill="both", expand=True)
         prompt_box.columnconfigure(0, weight=1)
         prompt_box.rowconfigure(1, weight=1)
@@ -3230,40 +3394,12 @@ class SettingsDialog(tk.Toplevel):
 
         options = ttk.Frame(prompt_box)
         options.grid(row=2, column=0, sticky="w")
-        ttk.Checkbutton(
-            options, text="Keep previous thinking in chat history (more tokens)",
-            variable=self.keep_var,
-        ).pack(anchor="w")
-        budget = ttk.Frame(prompt_box)
-        budget.grid(row=3, column=0, sticky="w", pady=(6, 0))
-        ttk.Label(budget, text="Thinking budget (tokens, -1 = unlimited)").pack(side="left")
-        ttk.Spinbox(
-            budget, textvariable=self.budget_var, from_=-1, to=131072,
-            increment=256, width=9,
-        ).pack(side="left", padx=(6, 16))
-        ttk.Label(budget, text="Max answer tokens").pack(side="left")
-        ttk.Spinbox(
-            budget, textvariable=self.max_var, from_=128, to=131072,
-            increment=256, width=9,
-        ).pack(side="left", padx=(6, 0))
         ttk.Label(
             prompt_box,
             text="Temperature, top-p, top-k and presence are chosen automatically "
                  "from the model card. Mode in the main window adjusts presence for you.",
             style="Sub.TLabel",
-        ).grid(row=4, column=0, sticky="w", pady=(8, 0))
-
-        extra = ttk.Frame(outer)
-        extra.pack(fill="x", pady=(8, 0))
-        extra.columnconfigure(1, weight=1)
-        ttk.Label(extra, text="Extra server args").grid(row=0, column=0, sticky="w")
-        ttk.Entry(extra, textvariable=self.extra_var).grid(row=0, column=1, sticky="ew", padx=6)
-        ttk.Label(
-            outer,
-            text="Changing model, host, port, context, threads, GPU layers or extra args "
-                 "requires a server restart.",
-            style="Sub.TLabel",
-        ).pack(anchor="w", pady=(8, 0))
+        ).grid(row=3, column=0, sticky="w", pady=(8, 0))
 
         buttons = ttk.Frame(outer)
         buttons.pack(fill="x", pady=(12, 0))
@@ -3296,47 +3432,19 @@ class SettingsDialog(tk.Toplevel):
     def _save(self) -> None:
         try:
             port = int(self.port_var.get())
-            ctx = int(self.ctx_var.get())
-            threads = int(self.threads_var.get())
-            gpu = int(self.gpu_var.get())
-            budget = int(self.budget_var.get())
-            max_tokens = int(self.max_var.get())
         except (tk.TclError, ValueError):
-            messagebox.showerror("Invalid settings", "Port, context, threads, GPU layers, "
-                                 "thinking budget and max tokens must be whole numbers.",
-                                 parent=self)
+            messagebox.showerror("Invalid port", "Port must be a whole number.", parent=self)
             return
         if not 1 <= port <= 65535:
             messagebox.showerror("Invalid port", "Port must be between 1 and 65535.", parent=self)
-            return
-        if ctx < 512:
-            messagebox.showerror("Invalid context", "Context must be at least 512 tokens.", parent=self)
-            return
-        if threads < 1 or gpu < 0 or budget < -1 or max_tokens < 128:
-            messagebox.showerror("Invalid settings", "Threads must be >= 1, GPU layers >= 0, "
-                                 "thinking budget >= -1 and max tokens >= 128.", parent=self)
-            return
-        if max_tokens >= ctx:
-            messagebox.showerror(
-                "Invalid max tokens",
-                "Max answer tokens must be smaller than the context size.",
-                parent=self,
-            )
             return
         self.app.apply_settings({
             "model_path": self.model_var.get().strip(),
             "server_bin": self.server_var.get().strip(),
             "host": self.host_var.get().strip() or "127.0.0.1",
             "port": port,
-            "ctx_size": ctx,
-            "threads": threads,
-            "gpu_layers": gpu,
             "auto_start": bool(self.auto_var.get()),
             "system_prompt": self.system_text.get("1.0", "end-1c").strip(),
-            "keep_reasoning_history": bool(self.keep_var.get()),
-            "reasoning_budget": budget,
-            "max_tokens": max_tokens,
-            "extra_server_args": self.extra_var.get().strip(),
         })
         self._close()
 
