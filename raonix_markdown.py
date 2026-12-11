@@ -49,6 +49,7 @@ class Span:
     start: int
     end: int
     tags: tuple[str, ...]
+    url: str = ""
 
 
 # ------------------------------------------------------------------- parsing --
@@ -156,7 +157,7 @@ def parse_inline(text: str) -> tuple[str, list[Span]]:
     length = len(text)
     out_len = 0
 
-    def emit(segment: str, tag: str | None = None) -> None:
+    def emit(segment: str, tag: str | None = None, url: str = "") -> None:
         nonlocal out_len
         if not segment:
             return
@@ -164,7 +165,7 @@ def parse_inline(text: str) -> tuple[str, list[Span]]:
         out.append(segment)
         out_len += len(segment)
         if tag:
-            spans.append(Span(start, out_len, (tag,)))
+            spans.append(Span(start, out_len, (tag,), url))
 
     while i < length:
         char = text[i]
@@ -190,7 +191,7 @@ def parse_inline(text: str) -> tuple[str, list[Span]]:
         if char == "[":
             match = LINK_RE.match(text, i)
             if match:
-                emit(match.group(1), "md_link")
+                emit(match.group(1), "md_link", url=match.group(2))
                 i = match.end()
                 continue
         if char in "*_":
@@ -213,7 +214,8 @@ class MarkdownView:
     """Render Markdown into a Tk text widget with pre-created tags."""
 
     def __init__(self, widget, *, family: str, mono: str, ink: str, muted: str,
-                 accent: str, card: str, border: str, rtl_tag: str = "rtl") -> None:
+                 accent: str, card: str, border: str, rtl_tag: str = "rtl",
+                 dark: bool = False) -> None:
         self.widget = widget
         self.family = family
         self.mono = mono
@@ -223,7 +225,17 @@ class MarkdownView:
         self.card = card
         self.border = border
         self.rtl_tag = rtl_tag
+        self.dark = dark
         self._configured = False
+        # Interactive ranges filled during render(): (start, end, payload).
+        # Links -> url, code copies -> code text. Widget indices stay valid
+        # until the chat is fully re-rendered (see ChatApp._render_all).
+        self.links: list[tuple[str, str, str]] = []
+        self.code_copies: list[tuple[str, str, str]] = []
+
+    def reset_interactive(self) -> None:
+        self.links.clear()
+        self.code_copies.clear()
 
     # ------------------------------------------------------------- tags ----
     def configure_tags(self) -> None:
@@ -244,22 +256,29 @@ class MarkdownView:
         w.tag_configure("md_bold", font=(f, 11, "bold"))
         w.tag_configure("md_italic", font=(f, 11, "italic"))
         w.tag_configure("md_strike", overstrike=True)
-        w.tag_configure("md_code", font=(m, 10), background="#eef2f7",
-                        foreground="#0f172a")
-        w.tag_configure("md_link", foreground="#2563eb", underline=True)
+        code_bg = "#1f2937" if self.dark else "#eef2f7"
+        block_bg = "#111827" if self.dark else "#f6f8fb"
+        w.tag_configure("md_code", font=(m, 10), background=code_bg,
+                        foreground=self.ink)
+        w.tag_configure("md_link", foreground="#60a5fa" if self.dark else "#2563eb",
+                        underline=True)
+        w.tag_configure("md_code_copy", font=(f, 9), foreground=self.accent,
+                        underline=True, spacing3=6)
         w.tag_configure("md_quote", font=(f, 11, "italic"), foreground=self.muted,
                         lmargin1=18, lmargin2=18, spacing3=4)
         w.tag_configure("md_list", font=(f, 11), foreground=self.ink,
                         lmargin1=14, lmargin2=30, spacing3=2)
-        w.tag_configure("md_code_block", font=(m, 10), background="#f6f8fb",
-                        foreground="#0f172a", lmargin1=12, lmargin2=12,
+        w.tag_configure("md_code_block", font=(m, 10), background=block_bg,
+                        foreground=self.ink, lmargin1=12, lmargin2=12,
                         rmargin=12, spacing1=2, spacing3=2)
-        w.tag_configure("md_code_lang", font=(m, 8, "bold"), foreground=self.muted,
-                        background="#f6f8fb", lmargin1=12, spacing1=6)
+        w.tag_configure("md_code_lang", font=(m, 9, "bold"), foreground=self.muted,
+                        background=block_bg, lmargin1=12, spacing1=6)
+        table_bg = "#111827" if self.dark else "#fbfcfe"
+        head_bg = "#1f2937" if self.dark else "#eef2f7"
         w.tag_configure("md_table", font=(m, 9), foreground=self.ink,
-                        background="#fbfcfe", lmargin1=12, lmargin2=12)
+                        background=table_bg, lmargin1=12, lmargin2=12)
         w.tag_configure("md_table_head", font=(m, 9, "bold"), foreground=self.ink,
-                        background="#eef2f7", lmargin1=12, lmargin2=12)
+                        background=head_bg, lmargin1=12, lmargin2=12)
         w.tag_configure("md_hr", foreground=self.border, font=(f, 8), spacing1=6,
                         spacing3=6)
         self._configured = True
@@ -287,6 +306,8 @@ class MarkdownView:
                 continue
             lo, hi = min(indexes), max(indexes) + 1
             w.tag_add(span.tags[0], f"{start}+{lo}c", f"{start}+{hi}c")
+            if span.url and "md_link" in span.tags:
+                self.links.append((f"{start}+{lo}c", f"{start}+{hi}c", span.url))
         w.insert("end", "\n", base)
 
     def _inline(self, text: str, base: tuple[str, ...], extra: str) -> None:
@@ -310,12 +331,17 @@ class MarkdownView:
                     # A hard line break inside a paragraph keeps its content.
                     self._inline(line, (base_tag, "md_p"), "md_p")
             elif block.kind == "code":
+                w = self.widget
                 if block.lang:
-                    w = self.widget
                     w.insert("end", f" {block.lang}\n", (base_tag, "md_code_lang"))
                 for line in block.lines or [""]:
-                    w = self.widget
                     w.insert("end", line + "\n", (base_tag, "md_code_block"))
+                code_text = "\n".join(block.lines or [""])
+                if code_text.strip():
+                    cstart = w.index("end-1c")
+                    w.insert("end", "Copy code\n", (base_tag, "md_code_copy"))
+                    self.code_copies.append(
+                        (cstart, w.index("end-1c"), code_text))
             elif block.kind == "quote":
                 for line in block.text.split("\n"):
                     display, spans = parse_inline(line)
@@ -336,8 +362,15 @@ class MarkdownView:
         self.widget.insert("end", "\n", (base_tag,))
 
     def _render_table(self, rows: list[list[str]], base_tag: str) -> None:
+        """Render a clean aligned table: shaded header, rule, wrapped cells.
+
+        Long cell text wraps onto extra lines instead of being truncated, so
+        nothing the model said is silently cut off.
+        """
         if not rows:
             return
+        import textwrap
+
         columns = max(len(row) for row in rows)
         cleaned = [
             [to_visual(strip_markup(cell))[0] for cell in row]
@@ -347,24 +380,29 @@ class MarkdownView:
         for row in cleaned:
             for i, cell in enumerate(row):
                 widths[i] = max(widths[i], len(cell))
-        widths = [min(max(w, 3), 34) for w in widths]
+        widths = [min(max(w, 3), 30) for w in widths]
+        total = sum(widths) + 2 * (columns - 1)
         w = self.widget
-        top = "┌" + "┬".join("─" * (width + 2) for width in widths) + "┐"
-        w.insert("end", top + "\n", (base_tag, "md_table_head"))
         for row_index, row in enumerate(cleaned):
-            cells = []
+            wrapped: list[list[str]] = []
             for i in range(columns):
                 cell = row[i] if i < len(row) else ""
-                if len(cell) > widths[i]:
-                    cell = cell[: widths[i] - 1] + "…"
-                cells.append(" " + cell.ljust(widths[i]) + " ")
+                lines = textwrap.wrap(
+                    cell, width=widths[i], break_long_words=True,
+                    break_on_hyphens=False, replace_whitespace=False,
+                    drop_whitespace=True,
+                ) or [""]
+                wrapped.append(lines)
             tag = "md_table_head" if row_index == 0 else "md_table"
-            w.insert("end", "│" + "│".join(cells) + "│\n", (base_tag, tag))
+            height = max(len(lines) for lines in wrapped)
+            for sub in range(height):
+                cells = [
+                    (wrapped[i][sub] if sub < len(wrapped[i]) else "").ljust(widths[i])
+                    for i in range(columns)
+                ]
+                w.insert("end", "  ".join(cells).rstrip() + "\n", (base_tag, tag))
             if row_index == 0:
-                sep = "├" + "┼".join("─" * (width + 2) for width in widths) + "┤"
-                w.insert("end", sep + "\n", (base_tag, "md_table_head"))
-        bottom = "└" + "┴".join("─" * (width + 2) for width in widths) + "┘"
-        w.insert("end", bottom + "\n", (base_tag, "md_table"))
+                w.insert("end", "─" * total + "\n", (base_tag, "md_table_head"))
 
 
 def looks_like_code(text: str) -> bool:

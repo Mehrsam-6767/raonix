@@ -43,6 +43,20 @@ AVAILABLE_MODELS: dict[str, tuple[str, str, str]] = {
 DEFAULT_MODEL = "raon-1-mini-IQ4_XS.gguf"
 
 
+def expected_size_bytes(filename: str) -> int | None:
+    """Parse the human size ("~16.2 GB") from the catalogue, for disk checks."""
+    import re
+
+    entry = AVAILABLE_MODELS.get(filename)
+    if not entry:
+        return None
+    match = re.search(r"([\d.]+)\s*(GB|MB)", entry[2])
+    if not match:
+        return None
+    value = float(match.group(1))
+    return int(value * (1e9 if match.group(2) == "GB" else 1e6))
+
+
 def download_model(
     destination: Path,
     filename: str = DEFAULT_MODEL,
@@ -107,12 +121,12 @@ def download_model(
     if expected:
         actual = _sha256(part)
         if actual != expected:
-            try:
-                part.unlink()
-            except OSError:
-                pass
+            # Keep the partial file: deleting 16 GB of progress on one
+            # mismatch is hostile. A retry resumes/verifies from here.
             raise ValueError(
-                f"Checksum mismatch for {filename}. Expected {expected}, got {actual}."
+                f"Checksum mismatch for {filename}. Expected {expected}, got {actual}. "
+                f"The partial download was kept at {part} so you can resume instead of "
+                "starting over."
             )
     part.replace(target)
     if progress:

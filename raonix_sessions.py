@@ -116,23 +116,26 @@ class SessionStore:
         return self.directory / f"{safe}.json"
 
     def create(self, mode: str) -> Session:
-        session = Session(
+        # Deliberately NOT saved yet: an untouched draft must not appear as an
+        # empty "New chat" row in the sidebar (ChatGPT only files a chat once
+        # it has its first message). Callers persist via save() after the
+        # first exchange, and touch() updates timestamps then.
+        return Session(
             id=uuid.uuid4().hex,
             title="New chat",
             mode=mode,
             created=_now(),
             updated=_now(),
         )
-        self.save(session)
-        return session
 
-    def save(self, session: Session) -> None:
+    def save(self, session: Session) -> bool:
         session.touch()
         try:
             payload = json.dumps(session.to_dict(), ensure_ascii=False, indent=2)
             self._path(session.id).write_text(payload, encoding="utf-8")
+            return True
         except OSError:
-            pass
+            return False
 
     def load(self, session_id: str) -> Session | None:
         path = self._path(session_id)
@@ -155,6 +158,30 @@ class SessionStore:
                 sessions.append(Session.from_dict(data))
         sessions.sort(key=lambda s: s.updated, reverse=True)
         return sessions
+
+    def matches(self, session: Session, query: str) -> bool:
+        """True when query appears in the title or any message (sidebar search)."""
+        q = (query or "").strip().lower()
+        if not q:
+            return True
+        if q in (session.title or "").lower():
+            return True
+        return any(q in str(m.get("content", "")).lower() for m in session.messages)
+
+    def search_snippet(self, session: Session, query: str) -> str:
+        """Short context snippet around the first content match, for search results."""
+        q = (query or "").strip().lower()
+        if not q:
+            return ""
+        for m in session.messages:
+            content = str(m.get("content", ""))
+            pos = content.lower().find(q)
+            if pos >= 0:
+                start = max(0, pos - 32)
+                end = min(len(content), pos + len(q) + 48)
+                snippet = " ".join(content[start:end].split())
+                return ("…" if start else "") + snippet + ("…" if end < len(content) else "")
+        return ""
 
     def delete(self, session_id: str) -> None:
         try:

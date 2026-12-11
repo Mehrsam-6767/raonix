@@ -316,9 +316,11 @@ class RTLInput:
 
     MAX_UNDO = 120
 
-    def __init__(self, widget, on_submit) -> None:
+    def __init__(self, widget, on_submit, placeholder: str = "") -> None:
         self.widget = widget
         self.on_submit = on_submit
+        self.placeholder = placeholder
+        self._placeholder_active = False
         self.logical = ""
         self.cursor = 0
         self.anchor: int | None = None
@@ -335,6 +337,10 @@ class RTLInput:
         widget.bind("<Control-A>", self._select_all)
         try:
             widget.tag_configure("rtl", justify="right", rmargin=10)
+        except Exception:
+            pass
+        try:
+            widget.tag_configure("placeholder", foreground="#64748b")
         except Exception:
             pass
         self._render()
@@ -361,19 +367,51 @@ class RTLInput:
     def focus_set(self) -> None:
         self.widget.focus_set()
 
+    # Public clipboard/edit actions (used by the Edit menu).
+    def copy(self) -> bool:
+        if self._placeholder_active:
+            return False
+        return self._copy_selection()
+
+    def cut(self) -> bool:
+        if self._placeholder_active:
+            return False
+        return self._cut_selection()
+
+    def paste(self) -> bool:
+        try:
+            text = self.widget.clipboard_get()
+        except Exception:
+            return False
+        self._insert(text)
+        return True
+
+    def undo(self) -> None:
+        self._undo_edit()
+
+    def redo(self) -> None:
+        self._redo_edit()
+
+    def select_all(self) -> None:
+        self._select_all()
+
     # -------------------------------------------------------- rendering ----
 
     def _render(self) -> None:
         visual, l2v, v2l = to_visual(self.logical)
         self._l2v, self._v2l = l2v, v2l
+        self._placeholder_active = bool(self.placeholder) and not self.logical
+        display = self.placeholder if self._placeholder_active else visual
         self._rendering = True
         try:
             self.widget.configure(state="normal")
             self.widget.delete("1.0", "end")
-            if visual:
-                self.widget.insert("1.0", visual)
+            if display:
+                self.widget.insert("1.0", display)
+                if self._placeholder_active:
+                    self.widget.tag_add("placeholder", "1.0", "end")
             cursor_visual = self._to_visual(self.cursor)
-            self.widget.mark_set("insert", self._index(cursor_visual, visual))
+            self.widget.mark_set("insert", self._index(cursor_visual, display))
             self.widget.tag_remove("sel", "1.0", "end")
             self.widget.tag_remove("rtl", "1.0", "end")
             if is_rtl(self.logical):

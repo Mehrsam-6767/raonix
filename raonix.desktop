@@ -1,12 +1,14 @@
+# Template only — scripts/install-desktop.sh generates a per-user copy with
+# real paths on the machine where Raonix is installed. Never commit absolute
+# home-directory paths here: they break for everyone else.
 [Desktop Entry]
 Version=1.0
 Type=Application
 Name=Raonix
 GenericName=Local AI Workspace
 Comment=Private local chat and work assistant powered by Raon-1 mini
-Exec="/home/mehrsam/Coding/Python/Personal Projects/Raonix/raonix.sh"
-Path=/home/mehrsam/Coding/Python/Personal Projects/Raonix
-Icon=/home/mehrsam/Coding/Python/Personal Projects/Raonix/assets/icon.png
+Exec=raonix
+Icon=raonix
 Terminal=false
 Categories=Network;Chat;
 Keywords=raonix;raon;ai;chat;work;llm;local;private;

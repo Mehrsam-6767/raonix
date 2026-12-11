@@ -33,10 +33,11 @@ KRAFTON's llama.cpp fork, then talks to it over the OpenAI-compatible API.
 - **Two modes, one memory** — *Chat* for conversation and everyday questions,
   *Work* for code, analysis, writing and planning. Both share the same persistent
   memory, so Raonix remembers your name, preferences and projects after you close it.
-- **Agent mode that acts** — in Work mode, Raonix can inspect files, write and edit,
-  create folders, search, and run commands inside a workspace you choose. Every
-  tool call is shown with a ✓ or ✗ result, destructive commands are blocked, and
-  paths are locked inside the workspace.
+- **Agent mode that asks first** — in Work mode, Raonix can inspect files, write and
+  edit, create folders, search, and run commands inside a workspace you choose.
+  It is off by default, and it asks for your OK before every file change,
+  deletion, or command. Every tool call is shown with a ✓ or ✗ result,
+  destructive commands are blocked, and paths are locked inside the workspace.
 - **Saved conversations with AI names** — every chat is stored automatically in
   the sidebar. The local model gives each session a short title after the first
   reply. Search, rename and delete are built in.
@@ -49,6 +50,9 @@ KRAFTON's llama.cpp fork, then talks to it over the OpenAI-compatible API.
   automatically. You pick a mode; Raonix handles temperature, top-p, top-k and
   presence penalty.
 - **Local and private** — conversations, settings and memory stay on your computer.
+  They are stored as plain files (unencrypted), so on a shared computer anyone
+  signed in to the same account could read them. Raonix asks before
+  remembering personal details, and shows an Undo button when it saves one.
 - **Persian and Arabic, done right** — chat and input text is shaped and
   reordered for correct RTL display, while the model still receives logical
   Unicode. Mixed English/Persian messages work too.
@@ -89,10 +93,16 @@ Prebuilt desktop installers are attached to the
 | **Windows** (64-bit) | `Raonix-<version>-Setup.exe` | Run the installer |
 
 Each installer bundles a `llama-server` built natively for that platform. On macOS
-the app is ad-hoc signed, so the first launch may need right-click → **Open**.
-The 16 GB GGUF is not inside the installer; Raonix downloads it on first launch with
-the **Download model** button, or you can place it in `models/` yourself (see
-[The model](#the-model)).
+the app is currently ad-hoc signed, so the first launch may need right-click →
+**Open** (Gatekeeper shows this for any unnotarised app — a release build should
+be Developer-ID signed and notarised with `xcrun notarytool`; until then, verify
+the download against the `SHA256SUMS` on the release page). On Windows, an
+unsigned installer may trigger SmartScreen ("Unknown publisher") for the same
+reason; release builds should be signed with `signtool` and a code-signing
+certificate. The 16 GB GGUF is not inside the installer; Raonix downloads it on
+first launch from the setup bar below the message box (with a progress bar,
+cancel, a free-space check, and resume), or you can place it in `models/`
+yourself (see [The model](#the-model)).
 
 ## The model
 
@@ -165,42 +175,49 @@ when the server is ready.
 | **Chat** | Conversation, ideas, explanations, everyday questions | `1.5` |
 | **Work** | Code, math, analysis, writing, planning, agent tasks | `0` |
 
-Mode is saved and applies immediately. You can switch Chat ↔ Work at any time,
-even mid-conversation; the history is kept and only the mode changes.
+Mode is saved and applies immediately. You can switch Chat ↔ Work at any time;
+if the conversation already has messages, Raonix asks whether to continue it in
+the new mode or start a fresh chat there.
 
 ### Agent mode (Work)
 
-Agent mode turns Work into a hands-free assistant. Choose a workspace folder with
-the **Workspace** link under the composer, then ask for an outcome:
+Agent mode is **off by default**. Turning it on (checkbox above the composer)
+lets Raonix act inside a workspace folder you choose with the **Workspace**
+link, and it asks for your OK before every change. Ask for an outcome:
 
 > *"Create a small Flask app in `app.py`, add a requirements file, and run it once to check it starts."*
 
 Raonix will list and read files, write or append, create folders, move and delete,
-search with globs or regex, and run shell commands. Each step is shown in the chat.
-Safety rails:
+search with globs or regex, and run shell commands — pausing for your approval
+(with a preview of the file, deletion, or exact command) before anything
+mutating or executable runs. Each step is shown in the chat. Safety rails:
 
 - All paths are relative to the workspace and cannot escape it.
 - Dangerous commands (`sudo`, `mkfs`, `dd if=`, `rm -rf .`, piping the internet into
   a shell, `git reset --hard`, and similar) are blocked.
 - Command output and file reads are capped before they go back to the model.
-- Agent mode can be turned off with the checkbox above the composer.
+- Agent mode can be turned off with the checkbox above the composer, and shell
+  commands can be disabled entirely in Settings → Advanced.
 
 ## Sessions
 
 Every conversation is saved under `~/.config/raonix/sessions/`. The sidebar lists
-recent chats, newest first. Click a row to reopen it, type in the search box to
-filter, and right-click for **Rename** or **Delete**. After the first reply the
-local model suggests a short title; the fallback is derived from your first
-message, so you never see an untitled chat.
+recent chats grouped by date (Today / Yesterday / Earlier). Click a row to
+reopen it, type in the search box to search titles and message text, and use
+the **⋯** menu on a row (or right-click) for **Rename** or **Delete**. A chat
+only appears in the list once it has its first message. After the first reply
+the local model suggests a short title; the fallback is derived from your
+first message, so you never see an untitled chat.
 
 ## Rendered replies
 
 Assistant messages are rendered as Markdown: headings, emphasis, lists, quotes,
-links, fenced code blocks with a language label, inline code, and pipe tables.
-If a reply is entirely code but the model forgot the fence, Raonix detects it and
-formats it as code. Table borders are drawn with box characters and code uses a
-monospace font, so answers read like a modern chat app rather than a terminal
-dump.
+links (clickable, they open in your browser), fenced code blocks with a language
+label and a **Copy code** action, inline code, and pipe tables. Tables wrap
+long cell text instead of cutting it off. If a reply is entirely code but the
+model forgot the fence, Raonix detects it and formats it as code. Each reply
+also has Copy and Retry actions underneath it, so answers read like a modern
+chat app rather than a terminal dump.
 
 ## Shared memory
 
@@ -208,11 +225,15 @@ Raonix stores durable facts locally in `~/.config/raonix/memory.json` and inject
 them into every request, in both modes and across sessions.
 
 - Mention something naturally: *"I'm a Python developer in Tehran and I prefer concise answers."*
+  The first time, Raonix shows you exactly what it would save and asks first;
+  after that, a notice with an **Undo** button appears when it saves a detail.
 - Or right-click any message and choose **Remember selection**.
 - Open **Memory** to review, add or forget entries, or turn automatic learning off.
 
-Memory never leaves the machine. Clearing it removes the facts from future
-conversations; exported chats are plain files you control.
+Memory never leaves the machine. It is stored unencrypted, so anyone signed in
+to the same computer account could read it. Clearing it removes the facts from
+future conversations; exported chats are plain files you control, and the
+export asks before including thinking text (answers-only by default).
 
 ## Reasoning effort
 
@@ -305,12 +326,12 @@ can choose the binary in **Settings**.
 
 | Symptom | Fix |
 | --- | --- |
-| `unknown model architecture: raon1` | You are using upstream llama.cpp. Run `./scripts/build-server.sh`. |
-| Server never turns green | Check **Server log**. Loading a 16 GB file from disk is slow. |
-| `failed to allocate` / out of memory | Lower context size in Settings and restart. |
-| Empty answer / `finish_reason: length` | Raise **Max answer tokens**; thinking counts toward it. |
+| `unknown model architecture: raon1` | You are using upstream llama.cpp. Run `./scripts/build-server.sh`, or Settings → Model & server → **Build…**. |
+| Model never becomes ready | Open the Server menu → **Model activity log**. Loading a 16 GB file from disk is slow; the setup bar shows progress. |
+| `failed to allocate` / out of memory | Lower **Context size** in Settings → Advanced and restart the model. |
+| Empty answer / `finish_reason: length` | Raise **Max answer tokens** in Settings → Advanced; thinking counts toward it. |
 | Very slow replies | Close apps, lower context, or use a smaller quant. |
-| Port already in use | Raonix automatically picks a nearby free port. |
+| Port already in use | Raonix tells you and automatically picks a nearby free port. |
 | Desktop icon does nothing | Run `./scripts/install-desktop.sh`, or right-click it and choose **Allow Launching**. |
 | Model download is slow | Re-run the download script; it resumes. |
 
@@ -327,8 +348,8 @@ can choose the binary in **Settings**.
 Raonix always passes `-ngl 999` (offload every layer to the GPU), so the server
 uses your integrated GPU automatically when it is built with the matching backend.
 No CUDA or NVIDIA card is required — the app falls back to CPU if no GPU backend
-is present, and the status bar shows which backend is active once the server is
-ready (`GPU: OpenCL (Intel/AMD integrated GPU)`, `GPU: Metal (Apple/Intel Mac GPU)`, etc.).
+is present. The active backend is recorded in the Model activity log
+(Server menu).
 
 The default IQ4_XS model is 16.2 GB. On machines with less RAM, llama.cpp
 memory-maps it and reads missing pages from disk: it works, but generation is
@@ -338,10 +359,14 @@ improves generation speed on integrated graphics.
 ## Privacy
 
 - No telemetry, no analytics, no accounts.
-- Prompts, responses and memory stay on your computer.
+- Prompts, responses and memory stay on your computer. They are stored as
+  plain, unencrypted files — on a shared machine, anyone signed in to the
+  same account could read them.
 - The only network access is the one-time model download and the optional
-  `git clone` during setup.
-- Exported chats are written wherever you choose.
+  `git clone` during setup, plus links you click in replies.
+- Exported chats are written wherever you choose; thinking text is only
+  included if you ask for it.
+- Agent mode (off by default) asks before every file change or command.
 
 ## License and disclaimer
 

@@ -150,6 +150,21 @@ def _human_size(num: int) -> str:
     return f"{num:.1f} TiB"
 
 
+def summarize_call(call: ToolCall) -> str:
+    """One-line human summary of a tool call, for approval dialogs."""
+    args = call.args or {}
+    parts = []
+    for key in ("path", "src", "dst", "command", "pattern"):
+        if args.get(key):
+            parts.append(f"{key}={args[key]}")
+    if call.name in ("write_file", "append_file"):
+        content = str(args.get("content", ""))
+        parts.append(f"{len(content)} characters")
+        if parts and str(args.get("path", "")).endswith((".py", ".txt", ".md")):
+            pass
+    return " · ".join(str(p) for p in parts) if parts else call.name
+
+
 def workspace_tree(workspace: Path, limit: int = 80) -> str:
     workspace = workspace.resolve()
     lines: list[str] = []
@@ -175,14 +190,25 @@ def workspace_tree(workspace: Path, limit: int = 80) -> str:
     return "\n".join(lines) or "(empty workspace)"
 
 
-class AgentTools:
-    """Execute tools inside one workspace directory."""
+# Tools that change the user's files or run code must be approved first.
+MUTATING_TOOLS = {"write_file", "append_file", "make_dir", "delete_path", "move_path", "run_command"}
 
-    def __init__(self, workspace: Path, allow_shell: bool = True, command_timeout: int = 90) -> None:
+
+class AgentTools:
+    """Execute tools inside one workspace directory.
+
+    ``approver`` (optional) is called with a ToolCall before any mutating or
+    shell tool runs; it must return True to allow the action. When an approver
+    is supplied and denies (or no approver decision is given), nothing runs.
+    """
+
+    def __init__(self, workspace: Path, allow_shell: bool = True, command_timeout: int = 90,
+                 approver=None) -> None:
         self.workspace = Path(workspace).expanduser().resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.allow_shell = allow_shell
         self.command_timeout = command_timeout
+        self.approver = approver
 
     # ------------------------------------------------------------- paths ----
 
@@ -210,6 +236,16 @@ class AgentTools:
         method = getattr(self, f"tool_{call.name}", None)
         if method is None:
             return False, f"Unknown tool: {call.name}"
+        if call.name in MUTATING_TOOLS and self.approver is not None:
+            try:
+                approved = bool(self.approver(call))
+            except Exception:
+                approved = False
+            if not approved:
+                return False, (
+                    f"Not done: you declined `{call.name}` "
+                    f"({summarize_call(call)}). The file/command was not touched."
+                )
         try:
             result = method(**call.args)
         except TypeError as exc:
