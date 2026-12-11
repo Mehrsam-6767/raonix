@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install OpenCL dev files (Intel/AMD integrated GPU support)
-        run: sudo apt-get update && sudo apt-get install -y ocl-icd-libopencl1-dev pocl-opencl-icd
+        run: sudo apt-get update && sudo apt-get install -y ocl-icd-opencl-dev pocl-opencl-icd
       - name: Cache llama-server
         uses: actions/cache@v4
         with:
@@ -77,19 +77,25 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ilammy/msvc-dev-cmd@v1
-      - name: Build llama-server (OpenCL; falls back to CPU if headers missing)
+      - name: Build llama-server (CPU build via MSVC; OpenCL headers unavailable here)
         shell: pwsh
-        env:
-          RAONIX_GPU_BACKEND: opencl
         run: |
+          $ErrorActionPreference = 'Stop'
           if (!(Test-Path "runtime/llama.cpp/.git")) {
             New-Item -ItemType Directory -Force runtime | Out-Null
             git clone --branch raon-1-mini --depth 1 https://github.com/krafton-ai/llama.cpp runtime/llama.cpp
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          & ./scripts/build-server.sh
+          cmake -S runtime/llama.cpp -B runtime/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build runtime/llama.cpp/build --config Release -j $env:NUMBER_OF_PROCESSORS --target llama-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force runtime/bin | Out-Null
-          Copy-Item runtime/llama.cpp/build/bin/*.exe runtime/bin/ -Force
-          Copy-Item runtime/llama.cpp/build/bin/*.dll runtime/bin/ -Force -ErrorAction SilentlyContinue
+          Get-ChildItem runtime/llama.cpp/build/bin -Recurse -Include *.exe, *.dll | Copy-Item -Destination runtime/bin -Force
+          if (!(Test-Path "runtime/bin/llama-server.exe")) {
+            Get-ChildItem runtime/llama.cpp/build -Recurse -Filter "llama-server.exe" | ForEach-Object { $_.FullName }
+            throw "llama-server.exe was not produced by the build"
+          }
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
       - name: Build installer
