@@ -32,7 +32,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import random
 import re
 import shlex
 import shutil
@@ -59,10 +58,15 @@ from raonix_agent import AgentTools, build_agent_system_prompt, parse_tool_calls
 from raonix_markdown import MarkdownView, wrap_bare_code
 from raonix_download import AVAILABLE_MODELS, DEFAULT_MODEL, download_model, expected_size_bytes
 from raonix_theme import configure_ttk_styles, flat_button_kw, palette as theme_palette, push_palette
+from raonix_eye import EYE_STYLES, EyeOverlay
+from raonix_tray import start_tray
+from raonix_web import lookup_for_prompt
+from raonix_reasoning import infer_reasoning_effort
+from raonix_widgets import PillButton
 
 APP_NAME = "Raonix"
 APP_TITLE = "Raonix"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 APP_TAGLINE = "Your private AI workspace"
 COPYRIGHT = "Copyright (c) 2026 Mehrsam Jafarian (GitHub: Mehrsam-6767)"
 DISCLAIMER = (
@@ -356,6 +360,11 @@ class AppConfig:
     workspace_dir: str = ""
     pet_style: str = "classic"
     pet_enabled: bool = False
+    eye_enabled: bool = False
+    eye_style: str = "boy"
+    eye_x: int = -1
+    eye_y: int = -1
+    minimize_to_tray: bool = True
     theme: str = "system"
     auto_memory_prompted: bool = False
     onboarding_done: bool = False
@@ -498,7 +507,7 @@ def build_onboarding_steps(model_missing: bool, server_missing: bool) -> list[di
         "title": "Everyday tips",
         "lines": [
             "Try: the example chips under the message box.",
-            "Reasoning (None ... Max) controls how long Raonix thinks before answering.",
+            "Raonix picks reasoning depth from your prompt and searches the web when an answer needs fresh facts.",
             "Right-click a reply to Copy, Retry, or Remember selection.",
             "Letting Raonix use tools (Work mode) is off by default and asks before every change.",
         ],
@@ -535,9 +544,20 @@ def load_config() -> AppConfig:
         cfg.auto_memory = True
     if getattr(cfg, "theme", "system") not in ("system", "light", "dark"):
         cfg.theme = "system"
-    for flag in ("work_agent", "agent_allow_shell", "pet_enabled", "auto_memory_prompted"):
+    for flag in ("work_agent", "agent_allow_shell", "pet_enabled", "eye_enabled",
+                 "auto_memory_prompted", "minimize_to_tray"):
         if not isinstance(getattr(cfg, flag, True), bool):
-            setattr(cfg, flag, flag == "agent_allow_shell")
+            setattr(cfg, flag, flag in ("agent_allow_shell", "minimize_to_tray", "eye_enabled"))
+    if not getattr(cfg, "eye_enabled", False) and bool(getattr(cfg, "pet_enabled", False)):
+        cfg.eye_enabled = True
+    if getattr(cfg, "eye_style", "boy") not in EYE_STYLES:
+        legacy = str(getattr(cfg, "pet_style", "classic")).lower()
+        cfg.eye_style = "girl" if legacy in ("neon", "retro") else "boy"
+    try:
+        cfg.eye_x = int(getattr(cfg, "eye_x", -1))
+        cfg.eye_y = int(getattr(cfg, "eye_y", -1))
+    except (TypeError, ValueError):
+        cfg.eye_x = cfg.eye_y = -1
     # Older installs pointed at files outside the project. Let the resolver
     # find the bundled model and runtime instead.
     home = str(Path.home())
@@ -769,219 +789,6 @@ class MemoryStore:
         return "\n".join(lines)
 
 
-# ----------------------------------------------------------- work pet -----
-
-PET_STYLES = {
-    "classic": {"head": "#0f766e", "ear": "#0d5c55", "eye": "#ffffff", "pupil": "#0f766e",
-                "mouth": "#ffffff", "body": "#0f766e", "accent": "#14b8a6"},
-    "neon": {"head": "#7c3aed", "ear": "#5b21b6", "eye": "#ffffff", "pupil": "#7c3aed",
-             "mouth": "#ffffff", "body": "#7c3aed", "accent": "#a855f7"},
-    "retro": {"head": "#d97706", "ear": "#b45309", "eye": "#ffffff", "pupil": "#d97706",
-              "mouth": "#ffffff", "body": "#d97706", "accent": "#f59e0b"},
-    "minimal": {"head": "#64748b", "ear": "#475569", "eye": "#ffffff", "pupil": "#64748b",
-                "mouth": "#ffffff", "body": "#64748b", "accent": "#94a3b8"},
-}
-PET_STYLE_NAMES = ("Classic", "Neon", "Retro", "Minimal")
-
-
-class PetCanvas(tk.Canvas):
-    """A tiny animated pet that keeps you company in Work mode.
-
-    Click it to cycle through iconic styles. Its eyes blink, look around
-    and react while Raonix is thinking.
-    """
-
-    def __init__(self, parent, style="classic", size=108, bg=SIDEBAR_BG,
-                 on_style_change=None, **kwargs):
-        super().__init__(parent, width=size, height=size, highlightthickness=0,
-                         bg=bg, **kwargs)
-        self.size = size
-        self.style_key = style
-        self.style = PET_STYLES.get(style, PET_STYLES["classic"])
-        self.generating = False
-        self.eye_open = True
-        self.pupil_dx = 0
-        self.pupil_dy = 0
-        self.cx = size / 2
-        self.cy = size / 2 + 2
-        self.head_r = size * 0.34
-        self._ids = {}
-        self.blink_job = None
-        self.look_job = None
-        self.on_style_change = on_style_change
-        self.bind("<Button-1>", lambda _e: self.cycle_style())
-        self._draw()
-        self._schedule_blink()
-        self._schedule_look()
-
-    # ---- drawing -------------------------------------------------------
-    def _colors(self):
-        return self.style
-
-    def _clear(self):
-        self.delete("all")
-        self._ids = {}
-
-    def _draw(self):
-        c = self._colors()
-        s = self.size
-        self._clear()
-        # body
-        self._ids["body"] = self.create_oval(
-            s * 0.30, s * 0.62, s * 0.70, s * 0.94,
-            fill=c["body"], outline="",
-        )
-        # head
-        self._ids["head"] = self.create_oval(
-            self.cx - self.head_r, self.cy - self.head_r,
-            self.cx + self.head_r, self.cy + self.head_r,
-            fill=c["head"], outline="",
-        )
-        # ears
-        ear = self.head_r * 0.55
-        self.create_polygon(
-            self.cx - self.head_r * 0.9, self.cy - self.head_r * 0.55,
-            self.cx - self.head_r * 0.25, self.cy - self.head_r * 1.05,
-            self.cx - self.head_r * 0.05, self.cy - self.head_r * 0.5,
-            fill=c["ear"], outline="",
-        )
-        self.create_polygon(
-            self.cx + self.head_r * 0.9, self.cy - self.head_r * 0.55,
-            self.cx + self.head_r * 0.25, self.cy - self.head_r * 1.05,
-            self.cx + self.head_r * 0.05, self.cy - self.head_r * 0.5,
-            fill=c["ear"], outline="",
-        )
-        # eyes (white)
-        ex = self.head_r * 0.42
-        ey = self.cy - self.head_r * 0.18
-        er = self.head_r * 0.17
-        self._ids["eye_l"] = self.create_oval(
-            self.cx - ex - er, ey - er, self.cx - ex + er, ey + er,
-            fill=c["eye"], outline="",
-        )
-        self._ids["eye_r"] = self.create_oval(
-            self.cx + ex - er, ey - er, self.cx + ex + er, ey + er,
-            fill=c["eye"], outline="",
-        )
-        # pupils
-        pr = er * 0.5
-        self._ids["pupil_l"] = self.create_oval(
-            self.cx - ex - pr + self.pupil_dx, ey - pr + self.pupil_dy,
-            self.cx - ex + pr + self.pupil_dx, ey + pr + self.pupil_dy,
-            fill=c["pupil"], outline="",
-        )
-        self._ids["pupil_r"] = self.create_oval(
-            self.cx + ex - pr + self.pupil_dx, ey - pr + self.pupil_dy,
-            self.cx + ex + pr + self.pupil_dx, ey + pr + self.pupil_dy,
-            fill=c["pupil"], outline="",
-        )
-        # mouth
-        self._ids["mouth"] = self.create_arc(
-            self.cx - er * 0.9, ey + er * 0.5,
-            self.cx + er * 0.9, ey + er * 1.35,
-            start=200, extent=140, style="arc",
-            width=max(2, int(s * 0.03)), outline=c["mouth"],
-        )
-        # accent shine on head
-        self.create_oval(
-            self.cx - self.head_r * 0.35, self.cy - self.head_r * 0.65,
-            self.cx - self.head_r * 0.12, self.cy - self.head_r * 0.42,
-            fill=c["accent"], outline="",
-        )
-
-    def _move_pupils(self, dx, dy):
-        self.pupil_dx = dx
-        self.pupil_dy = dy
-        pr = self.head_r * 0.17 * 0.5
-        ex = self.head_r * 0.42
-        ey = self.cy - self.head_r * 0.18
-        for side in ("l", "r"):
-            sign = -1 if side == "l" else 1
-            ox = self.cx - sign * ex
-            self.coords(f"pupil_{side}",
-                        ox - pr + self.pupil_dx, ey - pr + self.pupil_dy,
-                        ox + pr + self.pupil_dx, ey + pr + self.pupil_dy)
-
-    # ---- animation -----------------------------------------------------
-    def _schedule_blink(self):
-        if self.blink_job is not None:
-            self.after_cancel(self.blink_job)
-        delay = 3000 if self.generating else 2400
-        self.blink_job = self.after(delay, self._blink)
-
-    def _blink(self):
-        self.blink_job = None
-        if not self.winfo_exists():
-            return
-        self.eye_open = False
-        self._redraw_eyes(closed=True)
-        self.after(150, self._open_eyes)
-
-    def _open_eyes(self):
-        self.eye_open = True
-        self._redraw_eyes(closed=False)
-        self._schedule_blink()
-
-    def _redraw_eyes(self, closed=False):
-        c = self._colors()
-        s = self.size
-        ex = self.head_r * 0.42
-        ey = self.cy - self.head_r * 0.18
-        er = self.head_r * 0.17
-        for side, sign in (("l", -1), ("r", 1)):
-            ox = self.cx + sign * ex
-            if closed:
-                self.coords(f"eye_{side}",
-                            ox - er, ey - 2, ox + er, ey + 2)
-                self.itemconfigure(f"eye_{side}", fill=c["head"])
-            else:
-                self.coords(f"eye_{side}",
-                            ox - er, ey - er, ox + er, ey + er)
-                self.itemconfigure(f"eye_{side}", fill=c["eye"])
-
-    def _schedule_look(self):
-        if self.look_job is not None:
-            self.after_cancel(self.look_job)
-        delay = 900 if self.generating else 1700
-        self.look_job = self.after(delay, self._look)
-
-    def _look(self):
-        self.look_job = None
-        if not self.winfo_exists():
-            return
-        import random as _r
-        dx = _r.uniform(-6, 6)
-        dy = _r.uniform(-3, 3)
-        self._move_pupils(dx, dy)
-        self._schedule_look()
-
-    def set_generating(self, value: bool):
-        if self.generating == value:
-            return
-        self.generating = value
-        c = self._colors()
-        self.itemconfigure("mouth", outline=c["mouth"])
-        if value:
-            self._move_pupils(0, -2)
-            self._redraw_eyes(closed=False)
-            self.itemconfigure("mouth", outline=c["accent"], width=3)
-        else:
-            self._move_pupils(0, 0)
-            self.itemconfigure("mouth", width=max(2, int(self.size * 0.03)))
-        self._schedule_blink()
-        self._schedule_look()
-
-    def cycle_style(self):
-        keys = list(PET_STYLES.keys())
-        idx = keys.index(self.style_key) if self.style_key in keys else 0
-        nxt = keys[(idx + 1) % len(keys)]
-        self.style_key = nxt
-        self.style = PET_STYLES[nxt]
-        self._draw()
-        if self.on_style_change is not None:
-            self.on_style_change()
-
-
 class ChatApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -1035,7 +842,13 @@ class ChatApp:
         self.log_text: tk.Text | None = None
         self.building = False
         self._build_proc: subprocess.Popen | None = None
+        self._force_quit = False
+        self._hidden_to_tray = False
+        self._tray_started = False
+        self._web_context: str = ""
+        self._eye = EyeOverlay(on_position_save=self._save_eye_position)
         self._build_ui()
+        self._ensure_tray()
         if self.first_run:
             self.root.after(900, self._maybe_show_onboarding)
         self._refresh_paths()
@@ -1074,7 +887,7 @@ class ChatApp:
         file_menu.add_command(label="Export chat…", command=self.export_chat)
         file_menu.add_command(label="Memory & privacy…", command=self.show_memory)
         file_menu.add_separator()
-        file_menu.add_command(label="Quit", command=self.on_close)
+        file_menu.add_command(label="Quit completely", command=self._quit_from_menu)
         menubar.add_cascade(label="File", menu=file_menu)
         edit_menu = tk.Menu(menubar, tearoff=0)
         edit_menu.add_command(label="Undo", accelerator="Ctrl+Z", command=self._edit_undo)
@@ -1155,30 +968,24 @@ class ChatApp:
         ).pack(side="left", padx=(0, 8))
         self.mode_frame = tk.Frame(inner, bg=BORDER, highlightthickness=0)
         self.mode_frame.pack(side="left")
-        self.mode_buttons: dict[str, tk.Button] = {}
+        self.mode_buttons: dict[str, PillButton] = {}
         for key in MODES:
-            button = tk.Button(
-                self.mode_frame, text=MODE_LABELS[key],
+            button = PillButton(
+                self.mode_frame, MODE_LABELS[key],
                 command=lambda k=key: self.set_mode(k),
-                relief="flat", bd=0, padx=22, pady=6, cursor="hand2",
-                font=(family, 9, "bold"), highlightthickness=0,
+                bg=SURFACE, fg=INK, hover_bg=ACCENT, hover_fg="#ffffff",
+                active_bg=ACCENT_HOVER, font=family, padx=18, pady=7, bold=True,
+                width=88, height=34,
             )
             button.pack(side="left", padx=1, pady=1)
             self.mode_buttons[key] = button
         self._update_mode_buttons()
 
-        tk.Label(inner, text="Reasoning", bg=SURFACE, fg=MUTED,
-                 font=(family, 9, "bold")).pack(side="left", padx=(20, 6))
-        self.effort_var = tk.StringVar(
-            value=REASONING_LABELS.get(self.config.reasoning_effort, REASONING_LABELS["high"])
-        )
-        self.effort_combo = ttk.Combobox(
-            inner, textvariable=self.effort_var,
-            values=[REASONING_LABELS[key] for key in REASONING_LEVELS],
-            state="readonly", width=15,
-        )
-        self.effort_combo.pack(side="left")
-        self.effort_var.trace_add("write", lambda *_: self._on_gen_setting())
+        self.auto_reason_var = tk.StringVar(value="Reasoning: automatic")
+        tk.Label(
+            inner, textvariable=self.auto_reason_var, bg=SURFACE, fg=MUTED,
+            font=(family, 9),
+        ).pack(side="left", padx=(16, 0))
 
         self.show_reasoning_var = tk.BooleanVar(value=self.config.show_reasoning)
         self.show_reasoning_check = ttk.Checkbutton(
@@ -1311,10 +1118,17 @@ class ChatApp:
         # uses); Stop only appears while a reply is generating.
         buttons = tk.Frame(input_card, bg=CARD)
         buttons.grid(row=0, column=1, sticky="se", padx=(0, 8), pady=(0, 8))
-        self.send_btn = ttk.Button(buttons, text="Send  ✦", command=self.send, style="Accent.TButton")
+        self.send_btn = PillButton(
+            buttons, "Send  ✦", command=self.send,
+            bg=ACCENT, fg="#ffffff", hover_bg=ACCENT_HOVER, hover_fg="#ffffff",
+            active_bg=ACCENT_HOVER, font=family, padx=16, pady=10, bold=True,
+            width=92, height=40,
+        )
         self.send_btn.pack()
-        self.stop_btn = ttk.Button(
-            buttons, text="Stop", command=self.stop_generation, style="Soft.TButton",
+        self.stop_btn = PillButton(
+            buttons, "Stop", command=self.stop_generation,
+            bg=BORDER, fg=INK, hover_bg=READY_ERR, hover_fg="#ffffff",
+            font=family, padx=14, pady=8, width=72, height=36,
         )
         tk.Label(
             self.input_frame,
@@ -1374,7 +1188,7 @@ class ChatApp:
         self._update_workspace_button()
         self._refresh_session_list()
         self._render_all()
-        self._toggle_pet_visibility()
+        self._sync_eye()
         self._sync_composer()
         self._update_ready_ui()
         self._update_title_label()
@@ -1402,12 +1216,13 @@ class ChatApp:
             font=(family, 9, "bold"),
         ).pack(side="left", padx=(8, 0), pady=(4, 0))
 
-        tk.Button(
-            self.sidebar, text="＋  New chat", command=self.new_chat,
-            bg=ACCENT, fg="#ffffff", activebackground=ACCENT_HOVER,
-            activeforeground="#ffffff", relief="flat", bd=0, cursor="hand2",
-            font=(family, 10, "bold"), anchor="center", padx=14, pady=10,
-        ).pack(fill="x", padx=14, pady=(0, 12))
+        new_chat = PillButton(
+            self.sidebar, "＋  New chat", command=self.new_chat,
+            bg=ACCENT, fg="#ffffff", hover_bg=ACCENT_HOVER, hover_fg="#ffffff",
+            active_bg=ACCENT_HOVER, font=family, bold=True, padx=14, pady=10,
+            width=240, height=38,
+        )
+        new_chat.pack(fill="x", padx=14, pady=(0, 12))
 
         self.session_filter_var = tk.StringVar()
         entry = tk.Entry(
@@ -1483,20 +1298,6 @@ class ChatApp:
             footer, text=f"v{APP_VERSION}  ·  stays on your machine", bg=SIDEBAR_BG,
             fg=SIDEBAR_MUTED, font=(family, 9), anchor="w",
         ).pack(fill="x", pady=(10, 0))
-
-        # Work-mode pet (shown only in Work mode).
-        # The pet floats over the main window and wanders around it.
-        self.pet_frame = tk.Frame(self.root, bg=BG)
-        self.pet_canvas = PetCanvas(
-            self.pet_frame, style=self.config.pet_style, size=108, bg=BG,
-            on_style_change=self._save_pet_style,
-        )
-        self.pet_canvas.pack(pady=(6, 0))
-        tk.Label(
-            self.pet_frame, text="Work pet — click to restyle", bg=BG,
-            fg=INK, font=(family, 9), anchor="center",
-        ).pack()
-        self.pet_frame.place_forget()
 
     def _refresh_session_list(self) -> None:
         frame = getattr(self, "session_list_frame", None)
@@ -2049,22 +1850,13 @@ class ChatApp:
             self._chip(example_label, example_prompt)
 
     def _chip(self, text: str, prompt: str) -> None:
-        button = tk.Button(
-            self.examples_bar, text=text, command=lambda: self._use_example(prompt),
-            bg=CARD, fg=INK, activebackground=ACCENT_SOFT,
-            activeforeground=INK, relief="flat", bd=0, padx=14, pady=7,
-            cursor="hand2", font=(self.ui_font, 10),
-            highlightbackground=BORDER, highlightthickness=1,
+        button = PillButton(
+            self.examples_bar, text, command=lambda: self._use_example(prompt),
+            bg=CARD, fg=INK, hover_bg=ACCENT_SOFT, hover_fg=INK,
+            active_bg=ACCENT, font=self.ui_font, padx=14, pady=8,
+            width=max(90, len(text) * 9), height=34,
         )
         button.pack(side="left", padx=(0, 8))
-        button.bind(
-            "<Enter>",
-            lambda _e, b=button: b.configure(bg=ACCENT_SOFT, highlightbackground=ACCENT),
-        )
-        button.bind(
-            "<Leave>",
-            lambda _e, b=button: b.configure(bg=CARD, highlightbackground=BORDER),
-        )
 
     def _use_example(self, prompt: str) -> None:
         self.input_editor.set_text(prompt)
@@ -2104,8 +1896,7 @@ class ChatApp:
             button.configure(
                 bg=ACCENT if active else SURFACE,
                 fg="#ffffff" if active else INK,
-                activebackground=ACCENT_HOVER if active else BORDER,
-                activeforeground="#ffffff" if active else INK,
+                hover_bg=ACCENT_HOVER if active else BORDER,
                 state="disabled" if self.generating else "normal",
             )
 
@@ -2164,93 +1955,96 @@ class ChatApp:
         self.stats_var.set("")
         self.status_var.set(f"{MODE_LABELS[mode]} mode. {MODE_TAGLINES[mode]}")
         self.input.focus_set()
-        self._toggle_pet_visibility()
+        self._sync_eye()
 
-    def _toggle_pet_visibility(self) -> None:
-        if not hasattr(self, "pet_frame"):
+    def _save_eye_position(self, x: int, y: int) -> None:
+        self.config.eye_x = int(x)
+        self.config.eye_y = int(y)
+        save_config(self.config)
+
+    def _sync_eye(self) -> None:
+        eye = getattr(self, "_eye", None)
+        if eye is None:
             return
-        if self.config.mode == MODE_WORK and bool(getattr(self.config, "pet_enabled", False)):
-            if not self.pet_frame.winfo_manager():
-                self._show_pet()
-        else:
-            self._hide_pet()
-
-    def _hide_pet(self) -> None:
-        frame = getattr(self, "pet_frame", None)
-        if frame is not None:
-            frame.place_forget()
-        job = getattr(self, "_roam_job", None)
-        if job is not None:
+        if self.config.mode != MODE_WORK or not bool(getattr(self.config, "eye_enabled", False)):
+            eye.hide()
+            return
+        eye.set_style(getattr(self.config, "eye_style", "boy") or "boy")
+        x, y = int(getattr(self.config, "eye_x", -1)), int(getattr(self.config, "eye_y", -1))
+        if x < 0 or y < 0:
             try:
-                self.root.after_cancel(job)
-            except Exception:
-                pass
-            self._roam_job = None
-
-    def _show_pet(self) -> None:
-        frame = self.pet_frame
-        try:
-            w = self.root.winfo_width()
-            h = self.root.winfo_height()
-        except tk.TclError:
-            return
-        if w <= 0 or h <= 0:
-            # The window is not mapped yet; retry shortly.
-            self.root.after(300, self._show_pet)
-            return
-        tw = frame.winfo_width() or 120
-        th = frame.winfo_height() or 60
-        x = 4
-        y = max(4, min(h - th - 4, max(4, (h - th) // 2)))
-        frame.place(x=x, y=y)
-        if getattr(self, "_roam_job", None) is None:
-            self._roam_job = self.root.after(700, self._roam_pet_tick)
-
-    def _roam_pet_tick(self) -> None:
-        """Move the pet toward a random spot in the window; it hops sometimes."""
-        frame = getattr(self, "pet_frame", None)
-        if frame is None or not frame.winfo_exists():
-            self._roam_job = None
-            return
-        try:
-            w = self.root.winfo_width()
-            h = self.root.winfo_height()
-        except tk.TclError:
-            return
-        if w <= 0 or h <= 0:
-            self._roam_job = self.root.after(300, self._roam_pet_tick)
-            return
-        info = frame.place_info()
-        if not info:
-            self._roam_job = None
-            return
-        x = int(info.get("x", 0) or 0)
-        y = int(info.get("y", 0) or 0)
-        tw = frame.winfo_width() or 120
-        th = frame.winfo_height() or 60
-        max_x = max(0, w - tw - 4)
-        max_y = max(0, h - th - 4)
-        tx = random.uniform(4, max(5, max_x + 4))
-        ty = random.uniform(4, max(5, max_y + 4))
-        step = random.uniform(6, 16)
-        dx = max(-step, min(step, tx - x))
-        if random.random() < 0.2:
-            dy = random.uniform(-8, 8)  # hop
-        else:
-            dy = max(-step, min(step, ty - y))
-        frame.place(x=x + dx, y=y + dy)
-        delay = random.uniform(350, 900)
-        self._roam_job = self.root.after(delay, self._roam_pet_tick)
-
-    def _save_pet_style(self) -> None:
-        if hasattr(self, "pet_canvas"):
-            self.config.pet_style = self.pet_canvas.style_key
-            save_config(self.config)
+                x = self.root.winfo_x() + 24
+                y = self.root.winfo_y() + 80
+            except tk.TclError:
+                x, y = 40, 120
+        eye.show(x, y)
 
     def _set_pet_generating(self, value: bool) -> None:
-        if not hasattr(self, "pet_canvas"):
+        eye = getattr(self, "_eye", None)
+        if eye is not None:
+            eye.set_generating(bool(value))
+
+    def _ensure_tray(self) -> None:
+        if self._tray_started:
             return
-        self.pet_canvas.set_generating(value)
+        icon = ASSETS_DIR / "icon.png"
+        if start_tray(icon, self._show_from_tray, self._quit_from_tray, tooltip="Raonix — local model"):
+            self._tray_started = True
+
+    def _show_from_tray(self) -> None:
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+        self._hidden_to_tray = False
+
+    def _quit_from_menu(self) -> None:
+        self._force_quit = True
+        self.on_close()
+
+    def _quit_from_tray(self) -> None:
+        self._force_quit = True
+        self.root.after(0, self._quit_app)
+
+    def _hide_to_tray(self) -> None:
+        try:
+            self._read_gen_settings()
+            self._save_session()
+            self.config.window_geometry = self.root.geometry()
+            save_config(self.config)
+        except tk.TclError:
+            pass
+        self._ensure_tray()
+        self.root.withdraw()
+        self._hidden_to_tray = True
+        self._sync_eye()
+        self.status_var.set("Raonix is in the tray — model stays loaded.")
+
+    def _quit_app(self) -> None:
+        self._shutdown = True
+        if getattr(self, "_downloading", False):
+            self._cancel_download()
+        self.stop_generation()
+        if self._build_proc is not None:
+            try:
+                self._build_proc.terminate()
+            except OSError:
+                pass
+        if self.server_owned:
+            self.stop_server(quiet=True)
+        eye = getattr(self, "_eye", None)
+        if eye is not None:
+            eye.shutdown()
+        try:
+            self._finish_onboarding()
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
 
     def _set_mode_buttons_enabled(self, enabled: bool) -> None:
         if not hasattr(self, "mode_buttons"):
@@ -2543,7 +2337,7 @@ class ChatApp:
             )
         self._append("\nGood to know\n", "welcome_sub")
         self._append("• Memory is shared across Chat and Work; Raonix asks before saving personal details.\n", "welcome")
-        self._append("• Dial reasoning from None (fast) to Max (deepest thinking).\n", "welcome")
+        self._append("• Reasoning depth is chosen automatically from your message.\n", "welcome")
         self._append("• Chats stay on this machine as plain files on your account.\n", "welcome")
         self.chat.see("1.0")
 
@@ -2596,10 +2390,6 @@ class ChatApp:
     # ---------------------------------------------------------- settings ----
 
     def _read_gen_settings(self) -> None:
-        label = self.effort_var.get()
-        effort = REASONING_LABEL_TO_KEY.get(label, label)
-        if effort in REASONING_LEVELS:
-            self.config.reasoning_effort = effort
         self._apply_sampling()
         try:
             ctx = int(self.config.ctx_size)
@@ -3247,6 +3037,17 @@ class ChatApp:
             self._update_ready_ui()
             return
         self._read_gen_settings()
+        self.config.reasoning_effort = infer_reasoning_effort(text, mode=self.config.mode)
+        if hasattr(self, "auto_reason_var"):
+            self.auto_reason_var.set(f"Reasoning: {self.config.reasoning_effort}")
+        self._web_context = ""
+        try:
+            _used_web, web_ctx = lookup_for_prompt(text)
+            if web_ctx:
+                self._web_context = web_ctx
+                self.status_var.set("Using fresh web context for this answer…")
+        except Exception as exc:
+            self._web_context = f"Web lookup error: {exc}"
         if self.config.max_tokens > self.config.ctx_size:
             self._show_notice(
                 f"Max answer tokens ({self.config.max_tokens}) is larger than the "
@@ -3325,6 +3126,8 @@ class ChatApp:
             )
         if self.config.system_prompt.strip():
             parts.append("Additional instructions from the user:\n" + self.config.system_prompt.strip())
+        if getattr(self, "_web_context", ""):
+            parts.append(self._web_context.strip())
         return "\n\n".join(parts)
 
     def _build_payload(self) -> dict:
@@ -3899,28 +3702,19 @@ class ChatApp:
 
     def on_close(self) -> None:
         if self.generating:
-            if not messagebox.askyesno("Quit", "A response is still generating. Quit anyway?"):
+            if not messagebox.askyesno(
+                "Leave Raonix?",
+                "A response is still generating. Close anyway?",
+                parent=self.root,
+            ):
                 return
-        self._shutdown = True
-        if getattr(self, "_downloading", False):
-            self._cancel_download()
-        self.stop_generation()
-        if self._build_proc is not None:
-            try:
-                self._build_proc.terminate()
-            except OSError:
-                pass
-        if self.server_owned:
-            self.stop_server(quiet=True)
-        try:
-            self._read_gen_settings()
-            self._save_session()
-            self.config.window_geometry = self.root.geometry()
-            self._finish_onboarding()
-            save_config(self.config)
-        except tk.TclError:
-            pass
-        self.root.destroy()
+        if (
+            not self._force_quit
+            and bool(getattr(self.config, "minimize_to_tray", True))
+        ):
+            self._hide_to_tray()
+            return
+        self._quit_app()
 
     # ------------------------------------------------------- app actions ----
 
@@ -3956,7 +3750,9 @@ class ChatApp:
                 self.restart_server()
         elif old != new:
             self.status_var.set("Settings saved. Start the model when you're ready.")
-        self._toggle_pet_visibility()
+        self._sync_eye()
+        if values.get("eye_enabled") is not None or values.get("eye_style"):
+            self._sync_eye()
         if getattr(self.config, "theme", "system") != old_theme:
             self._show_notice("Appearance will change the next time you open Raonix.")
 
@@ -4478,7 +4274,12 @@ class SettingsDialog(tk.Toplevel):
         self.gpu_var = tk.IntVar(value=int(cfg.gpu_layers))
         self.max_tokens_var = tk.IntVar(value=int(cfg.max_tokens))
         self.shell_var = tk.BooleanVar(value=bool(getattr(cfg, "agent_allow_shell", True)))
-        self.pet_var = tk.BooleanVar(value=bool(getattr(cfg, "pet_enabled", False)))
+        self.eye_var = tk.BooleanVar(value=bool(getattr(cfg, "eye_enabled", False)))
+        eye_labels = {"boy": "Boy's eye", "girl": "Girl's eye"}
+        self.eye_style_var = tk.StringVar(
+            value=eye_labels.get(getattr(cfg, "eye_style", "boy"), "Boy's eye")
+        )
+        self.tray_var = tk.BooleanVar(value=bool(getattr(cfg, "minimize_to_tray", True)))
         theme_labels = {"system": "System", "light": "Light", "dark": "Dark"}
         self.theme_var = tk.StringVar(value=theme_labels.get(getattr(cfg, "theme", "system"), "System"))
 
@@ -4513,6 +4314,26 @@ class SettingsDialog(tk.Toplevel):
             variable=self.auto_var,
         ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
+        eye_box = ttk.LabelFrame(outer, text="Eye (Work mode desktop companion)", padding=10)
+        eye_box.pack(fill="x", pady=(0, 10))
+        ttk.Checkbutton(
+            eye_box,
+            text="Show Eye — drag it anywhere on screen; it stays when you minimize Raonix",
+            variable=self.eye_var,
+        ).pack(anchor="w")
+        eye_row = ttk.Frame(eye_box)
+        eye_row.pack(anchor="w", pady=(6, 0))
+        ttk.Label(eye_row, text="Style").pack(side="left", padx=(0, 6))
+        ttk.Combobox(
+            eye_row, textvariable=self.eye_style_var,
+            values=["Boy's eye", "Girl's eye"], state="readonly", width=16,
+        ).pack(side="left")
+        ttk.Checkbutton(
+            eye_box,
+            text="Close window to tray (keeps the model loaded — reopen from the tray)",
+            variable=self.tray_var,
+        ).pack(anchor="w", pady=(8, 0))
+
         advanced_box = ttk.LabelFrame(outer, text="Advanced (only if something is wrong)", padding=10)
         advanced_box.pack(fill="x", pady=(0, 10))
         adv_row = ttk.Frame(advanced_box)
@@ -4536,7 +4357,6 @@ class SettingsDialog(tk.Toplevel):
             checks, text="Let the Agent run commands (it still asks you first)",
             variable=self.shell_var,
         ).pack(side="left")
-        ttk.Checkbutton(checks, text="Show the Work pet", variable=self.pet_var).pack(side="left", padx=(16, 0))
         theme_row = ttk.Frame(advanced_box)
         theme_row.pack(anchor="w", pady=(8, 0))
         ttk.Label(theme_row, text="Appearance").pack(side="left", padx=(0, 6))
@@ -4635,7 +4455,11 @@ class SettingsDialog(tk.Toplevel):
             "max_tokens": max_tokens,
             "auto_start": bool(self.auto_var.get()),
             "agent_allow_shell": bool(self.shell_var.get()),
-            "pet_enabled": bool(self.pet_var.get()),
+            "eye_enabled": bool(self.eye_var.get()),
+            "eye_style": {"Boy's eye": "boy", "Girl's eye": "girl"}.get(
+                self.eye_style_var.get(), "boy"
+            ),
+            "minimize_to_tray": bool(self.tray_var.get()),
             "theme": theme_by_label.get(self.theme_var.get(), "system"),
             "system_prompt": self.system_text.get("1.0", "end-1c").strip(),
         })

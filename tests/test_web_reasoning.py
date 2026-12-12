@@ -1,0 +1,32 @@
+# -*- coding: utf-8 -*-
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from raonix_reasoning import infer_reasoning_effort
+from raonix_web import needs_web_search
+
+
+class ReasoningInferTests(unittest.TestCase):
+    def test_short_greeting_is_fast(self):
+        self.assertEqual(infer_reasoning_effort("hi"), "none")
+
+    def test_long_technical_is_deep(self):
+        self.assertIn(
+            infer_reasoning_effort("debug this step-by-step " + ("x" * 300)),
+            ("max", "xhigh"),
+        )
+
+
+class WebNeedTests(unittest.TestCase):
+    def test_detects_freshness(self):
+        self.assertTrue(needs_web_search("What is the latest news about space today?"))
+
+    def test_skips_timeless(self):
+        self.assertFalse(needs_web_search("Explain photosynthesis simply."))
+
+
+if __name__ == "__main__":
+    unittest.main()

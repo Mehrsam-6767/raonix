@@ -279,6 +279,11 @@ args) offer to restart the server.
 raonix/
 ├── raonix.py                 # the app (stdlib + Tkinter)
 ├── raonix_theme.py           # design tokens + ttk styling (v2 UI)
+├── raonix_eye.py             # draggable Work-mode Eye overlay
+├── raonix_web.py             # built-in DuckDuckGo lookup
+├── raonix_reasoning.py       # automatic reasoning level
+├── raonix_tray.py            # system tray (keeps model loaded)
+├── raonix_widgets.py         # rounded pill buttons
 ├── raonix_rtl.py             # Arabic/Persian shaping + bidi helpers
 ├── raonix_sessions.py        # saved conversations + AI titles
 ├── raonix_agent.py           # workspace tools for Agent mode
