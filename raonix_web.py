@@ -8,8 +8,15 @@ import re
 import urllib.parse
 import urllib.request
 
-_USER_AGENT = "Mozilla/5.0"
-_FETCH_TIMEOUT = 18
+# DuckDuckGo Lite returns real results for this short agent and an empty
+# page for a full browser string. Page fetches use the browser string.
+_SEARCH_AGENT = "Mozilla/5.0"
+_PAGE_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+)
+_FETCH_TIMEOUT = 12
+_PAGE_TIMEOUT = 8
 _SNIPPET_LIMIT = 4500
 _LITE_URL = "https://lite.duckduckgo.com/lite/"
 _API_URL = "https://api.duckduckgo.com/"
@@ -25,21 +32,33 @@ _RECENCY = re.compile(
     re.IGNORECASE,
 )
 
-_LINK_RE = re.compile(
-    r'<a[^>]*href="([^"]+)"[^>]*>([^<]{4,120})</a>',
-    re.IGNORECASE,
+_RESULT_LINK_RE = re.compile(
+    r"<a\s[^>]*href=['\"]([^'\"]+)['\"][^>]*class=['\"]result-link['\"][^>]*>(.*?)</a>",
+    re.IGNORECASE | re.DOTALL,
 )
+_RESULT_SNIPPET_RE = re.compile(
+    r"class=['\"]result-snippet['\"][^>]*>(.*?)</td>",
+    re.IGNORECASE | re.DOTALL,
+)
+_SCRIPT_RE = re.compile(r"(?is)<(script|style|noscript|svg)\b[^>]*>.*?</\1>")
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
+_ENTITY_RE = re.compile(r"&#x([0-9a-fA-F]+);|&#(\d+);|&amp;|&lt;|&gt;|&quot;|&#39;")
 
 
 def needs_web_search(prompt: str) -> bool:
     text = (prompt or "").strip()
     if len(text) < 8:
         return False
+    low = text.lower()
+    if any(phrase in low for phrase in (
+        "search the web", "search online", "look up", "look online",
+        "browse the web", "on the internet", "from the web",
+    )):
+        return True
     if _RECENCY.search(text):
         return True
-    if "?" in text and any(w in text.lower() for w in ("when", "where", "how much", "price")):
+    if "?" in text and any(w in low for w in ("when", "where", "who ", "how much", "price", "news")):
         return True
     return False
 
@@ -56,13 +75,54 @@ def _decode_ddg_href(href: str) -> str:
     return href
 
 
+def _clean_html_text(raw: str) -> str:
+    text = _SCRIPT_RE.sub(" ", raw or "")
+    text = _TAG_RE.sub(" ", text)
+
+    def _ent(match: re.Match) -> str:
+        hex_code, dec_code = match.group(1), match.group(2)
+        if hex_code:
+            return chr(int(hex_code, 16))
+        if dec_code:
+            return chr(int(dec_code))
+        return {
+            "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'",
+        }.get(match.group(0), " ")
+
+    text = _ENTITY_RE.sub(_ent, text)
+    return _WS_RE.sub(" ", text).strip()
+
+
+def parse_lite_results(html: str, max_results: int = 5) -> list[dict[str, str]]:
+    """Pull titles, URLs, and excerpts straight from DuckDuckGo Lite HTML."""
+    links = _RESULT_LINK_RE.findall(html or "")
+    snippets = [_clean_html_text(chunk) for chunk in _RESULT_SNIPPET_RE.findall(html or "")]
+    seen: set[str] = set()
+    results: list[dict[str, str]] = []
+    for index, (href, title_html) in enumerate(links):
+        url = _decode_ddg_href(href.strip())
+        if not url.startswith("http") or "duckduckgo.com" in url:
+            continue
+        key = url.split("?")[0]
+        if key in seen:
+            continue
+        seen.add(key)
+        title = _clean_html_text(title_html) or url
+        snippet = snippets[index] if index < len(snippets) else ""
+        results.append({"title": title, "url": url, "snippet": snippet})
+        if len(results) >= max_results:
+            break
+    return results
+
+
 def duckduckgo_search(query: str, max_results: int = 5) -> list[dict[str, str]]:
     payload = urllib.parse.urlencode({"q": query}).encode("utf-8")
     req = urllib.request.Request(
         _LITE_URL,
         data=payload,
         headers={
-            "User-Agent": _USER_AGENT,
+            "User-Agent": _SEARCH_AGENT,
+            "Accept": "text/html",
             "Content-Type": "application/x-www-form-urlencoded",
         },
         method="POST",
@@ -70,24 +130,15 @@ def duckduckgo_search(query: str, max_results: int = 5) -> list[dict[str, str]]:
     with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT) as resp:
         html = resp.read().decode("utf-8", "replace")
 
-    seen: set[str] = set()
-    results: list[dict[str, str]] = []
-    for href, title in _LINK_RE.findall(html):
-        url = _decode_ddg_href(href.strip())
-        if not url.startswith("http"):
+    results = parse_lite_results(html, max_results=max_results)
+    # Open a page only when DuckDuckGo's own excerpt is too thin.
+    for item in results:
+        if len(item.get("snippet") or "") >= 40:
             continue
-        if "duckduckgo.com" in url:
-            continue
-        key = url.split("?")[0]
-        if key in seen:
-            continue
-        seen.add(key)
-        clean_title = _TAG_RE.sub("", title).strip()
-        snippet = fetch_page_text(url, limit=1200)
-        results.append({"title": clean_title or url, "url": url, "snippet": snippet})
-        if len(results) >= max_results:
+        page = fetch_page_text(item["url"], limit=900)
+        if len(page) >= 80:
+            item["snippet"] = page
             break
-
     if not results:
         instant = _instant_answer(query)
         if instant:
@@ -101,7 +152,7 @@ def _instant_answer(query: str) -> dict[str, str] | None:
     })
     try:
         with urllib.request.urlopen(
-            urllib.request.Request(url, headers={"User-Agent": _USER_AGENT}),
+            urllib.request.Request(url, headers={"User-Agent": _SEARCH_AGENT}),
             timeout=10,
         ) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
@@ -123,13 +174,24 @@ def _instant_answer(query: str) -> dict[str, str] | None:
 
 def fetch_page_text(url: str, limit: int = 2000) -> str:
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-        with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT) as resp:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": _PAGE_AGENT,
+                "Accept": "text/html,application/xhtml+xml",
+                "Accept-Language": "en",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=_PAGE_TIMEOUT) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if ctype and "html" not in ctype and "text" not in ctype:
+                return ""
             raw = resp.read(180_000).decode("utf-8", "replace")
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return ""
-    text = _TAG_RE.sub(" ", raw)
-    text = _WS_RE.sub(" ", text).strip()
+    text = _clean_html_text(raw)
+    if text.count("{") > 8 and "function" in text[:400]:
+        return ""
     return text[:limit]
 
 

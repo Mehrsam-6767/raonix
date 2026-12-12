@@ -66,7 +66,7 @@ from raonix_widgets import PillButton
 
 APP_NAME = "Raonix"
 APP_TITLE = "Raonix"
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 APP_TAGLINE = "Your private AI workspace"
 COPYRIGHT = "Copyright (c) 2026 Mehrsam Jafarian (GitHub: Mehrsam-6767)"
 DISCLAIMER = (
