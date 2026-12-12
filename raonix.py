@@ -66,7 +66,7 @@ from raonix_widgets import PillButton
 
 APP_NAME = "Raonix"
 APP_TITLE = "Raonix"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 APP_TAGLINE = "Your private AI workspace"
 COPYRIGHT = "Copyright (c) 2026 Mehrsam Jafarian (GitHub: Mehrsam-6767)"
 DISCLAIMER = (
@@ -4324,10 +4324,13 @@ class SettingsDialog(tk.Toplevel):
         eye_row = ttk.Frame(eye_box)
         eye_row.pack(anchor="w", pady=(6, 0))
         ttk.Label(eye_row, text="Style").pack(side="left", padx=(0, 6))
-        ttk.Combobox(
+        style_box = ttk.Combobox(
             eye_row, textvariable=self.eye_style_var,
             values=["Boy's eye", "Girl's eye"], state="readonly", width=16,
-        ).pack(side="left")
+        )
+        style_box.pack(side="left")
+        style_box.bind("<<ComboboxSelected>>", lambda _e: self._preview_eye())
+        self.eye_var.trace_add("write", lambda *_: self._preview_eye())
         ttk.Checkbutton(
             eye_box,
             text="Close window to tray (keeps the model loaded — reopen from the tray)",
@@ -4396,6 +4399,27 @@ class SettingsDialog(tk.Toplevel):
         )
         self.bind("<Escape>", lambda _e: self._close())
         self.protocol("WM_DELETE_WINDOW", self._close)
+
+    def _preview_eye(self) -> None:
+        style = {"Boy's eye": "boy", "Girl's eye": "girl"}.get(self.eye_style_var.get(), "boy")
+        self.app.config.eye_style = style
+        enabled = bool(self.eye_var.get())
+        self.app.config.eye_enabled = enabled
+        eye = getattr(self.app, "_eye", None)
+        if eye is None:
+            return
+        eye.set_style(style)
+        if not enabled:
+            eye.hide()
+            return
+        x, y = int(self.app.config.eye_x), int(self.app.config.eye_y)
+        if x < 0 or y < 0:
+            try:
+                x = self.app.root.winfo_x() + 40
+                y = self.app.root.winfo_y() + 90
+            except tk.TclError:
+                x, y = 80, 90
+        eye.show(x, y)
 
     def _browse_model(self) -> None:
         path = filedialog.askopenfilename(
