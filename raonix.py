@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import random
 import re
 import shlex
 import shutil
@@ -57,11 +58,12 @@ from raonix_sessions import SessionStore, fallback_title, clean_title
 from raonix_agent import AgentTools, build_agent_system_prompt, parse_tool_calls, summarize_call
 from raonix_markdown import MarkdownView, wrap_bare_code
 from raonix_download import AVAILABLE_MODELS, DEFAULT_MODEL, download_model, expected_size_bytes
+from raonix_theme import configure_ttk_styles, flat_button_kw, palette as theme_palette, push_palette
 
 APP_NAME = "Raonix"
 APP_TITLE = "Raonix"
-APP_VERSION = "1.2.0"
-APP_TAGLINE = "Local AI workspace"
+APP_VERSION = "2.0.0"
+APP_TAGLINE = "Your private AI workspace"
 COPYRIGHT = "Copyright (c) 2026 Mehrsam Jafarian (GitHub: Mehrsam-6767)"
 DISCLAIMER = (
     "Raonix is an independent, unofficial client. It is not affiliated with, "
@@ -125,18 +127,19 @@ EXAMPLES = {
     ),
 }
 
-# --- theme palettes ---------------------------------------------------------
-_LIGHT = {
-    "BG": "#f4f6fb", "CARD": "#ffffff", "BORDER": "#e2e8f0", "INK": "#0f172a",
-    "MUTED": "#64748b", "ACCENT": "#0f766e", "ACCENT_HOVER": "#115e59",
-    "SIDEBAR_BG": "#111827",
-}
-_DARK = {
-    "BG": "#0f172a", "CARD": "#1e293b", "BORDER": "#334155", "INK": "#f1f5f9",
-    "MUTED": "#94a3b8", "ACCENT": "#14b8a6", "ACCENT_HOVER": "#0d9488",
-    "SIDEBAR_BG": "#020617",
-}
+# --- theme (tokens live in raonix_theme.py) ---------------------------------
 THEME_DARK = False
+SURFACE = "#f6f7fb"
+ACCENT_SOFT = "#ccfbf1"
+MAGIC = "#7c3aed"
+SIDEBAR_SURFACE = "#1a2332"
+SIDEBAR_INK = "#f8fafc"
+SIDEBAR_MUTED = "#94a3b8"
+USER_BUBBLE = "#e6f4f1"
+COMPOSER_RING = "#cbd5e1"
+READY_OK = "#16a34a"
+READY_WAIT = "#d97706"
+READY_ERR = "#dc2626"
 
 
 def _detect_dark() -> bool:
@@ -174,19 +177,24 @@ def _detect_dark() -> bool:
 
 def apply_theme(theme: str) -> bool:
     """Apply a palette ("system"|"light"|"dark") to the module globals."""
-    global BG, CARD, BORDER, INK, MUTED, ACCENT, ACCENT_HOVER, SIDEBAR_BG, THEME_DARK
+    global BG, CARD, BORDER, INK, MUTED, ACCENT, ACCENT_HOVER, SIDEBAR_BG
+    global SURFACE, ACCENT_SOFT, MAGIC, SIDEBAR_SURFACE, SIDEBAR_INK, SIDEBAR_MUTED
+    global USER_BUBBLE, COMPOSER_RING, READY_OK, READY_WAIT, READY_ERR, THEME_DARK
     dark = theme == "dark" or (theme == "system" and _detect_dark())
-    palette = _DARK if dark else _LIGHT
-    BG = palette["BG"]; CARD = palette["CARD"]; BORDER = palette["BORDER"]
-    INK = palette["INK"]; MUTED = palette["MUTED"]; ACCENT = palette["ACCENT"]
-    ACCENT_HOVER = palette["ACCENT_HOVER"]; SIDEBAR_BG = palette["SIDEBAR_BG"]
-    THEME_DARK = dark
+    g = globals()
+    push_palette(g, dark)
     return dark
 
 
-BG = _LIGHT["BG"]; CARD = _LIGHT["CARD"]; BORDER = _LIGHT["BORDER"]
-INK = _LIGHT["INK"]; MUTED = _LIGHT["MUTED"]; ACCENT = _LIGHT["ACCENT"]
-ACCENT_HOVER = _LIGHT["ACCENT_HOVER"]; SIDEBAR_BG = _LIGHT["SIDEBAR_BG"]
+_p0 = theme_palette(False)
+BG = _p0["BG"]; CARD = _p0["CARD"]; BORDER = _p0["BORDER"]
+INK = _p0["INK"]; MUTED = _p0["MUTED"]; ACCENT = _p0["ACCENT"]
+ACCENT_HOVER = _p0["ACCENT_HOVER"]; SIDEBAR_BG = _p0["SIDEBAR_BG"]
+SURFACE = _p0["SURFACE"]; ACCENT_SOFT = _p0["ACCENT_SOFT"]; MAGIC = _p0["MAGIC"]
+SIDEBAR_SURFACE = _p0["SIDEBAR_SURFACE"]; SIDEBAR_INK = _p0["SIDEBAR_INK"]
+SIDEBAR_MUTED = _p0["SIDEBAR_MUTED"]; USER_BUBBLE = _p0["USER_BUBBLE"]
+COMPOSER_RING = _p0["COMPOSER_RING"]
+READY_OK = _p0["READY_OK"]; READY_WAIT = _p0["READY_WAIT"]; READY_ERR = _p0["READY_ERR"]
 DEFAULT_WORKSPACE = Path.home() / "Raonix Workspace"
 
 # Set by save_config() when a write fails; ChatApp surfaces it (never silent).
@@ -350,6 +358,7 @@ class AppConfig:
     pet_enabled: bool = False
     theme: str = "system"
     auto_memory_prompted: bool = False
+    onboarding_done: bool = False
 
 
 def strip_ansi(text: str) -> str:
@@ -431,6 +440,76 @@ def resolve_server(path: str) -> Path | None:
             return candidate
     found = shutil.which(SERVER_BIN_NAME)
     return Path(found) if found else None
+
+
+def build_onboarding_steps(model_missing: bool, server_missing: bool) -> list[dict]:
+    """Build the first-run tour steps.
+
+    Each step is {"title": str, "lines": [str], "buttons": [(label, action)]}.
+    Actions: "next", "skip", "finish", "download_model", "open_settings".
+    """
+    steps: list[dict] = []
+    steps.append({
+        "title": "Welcome to Raonix 2",
+        "lines": [
+            "A polished, familiar chat workspace that runs entirely on your computer.",
+            "No account, no cloud, and nothing leaves your machine unless you choose to export it.",
+            "Chat and Work share one memory — switch modes any time.",
+        ],
+        "buttons": [("Next", "next")],
+    })
+    if model_missing:
+        steps.append({
+            "title": "Get the model",
+            "lines": [
+                "The first chat needs the Raon-1 mini model (about 16 GB).",
+                "Download it once - it stays on this computer.",
+            ],
+            "buttons": [("Skip", "skip"), ("Next", "next"), ("Download model", "download_model")],
+        })
+    elif server_missing:
+        steps.append({
+            "title": "Get the program",
+            "lines": [
+                "The model is here, but the program that runs it isn't.",
+                "Open Settings -> Model & server -> Build... to install it.",
+            ],
+            "buttons": [("Skip", "skip"), ("Next", "next"), ("Open Settings", "open_settings")],
+        })
+    else:
+        steps.append({
+            "title": "Model ready",
+            "lines": [
+                "Your model and the program that runs it are ready.",
+                "Raonix starts it for you.",
+            ],
+            "buttons": [("Next", "next")],
+        })
+    steps.append({
+        "title": "Chat and Work",
+        "lines": [
+            "Chat: conversation, ideas, everyday questions.",
+            "Work: code, analysis, writing and planning.",
+            "Both share one memory. Switch modes any time; if the chat already has messages, Raonix asks whether to continue it in the new mode.",
+        ],
+        "buttons": [("Next", "next")],
+    })
+    steps.append({
+        "title": "Everyday tips",
+        "lines": [
+            "Try: the example chips under the message box.",
+            "Reasoning (None ... Max) controls how long Raonix thinks before answering.",
+            "Right-click a reply to Copy, Retry, or Remember selection.",
+            "Letting Raonix use tools (Work mode) is off by default and asks before every change.",
+        ],
+        "buttons": [("Next", "next")],
+    })
+    steps.append({
+        "title": "You're all set",
+        "lines": ["The first-run tour is over. Raonix will not ask again."],
+        "buttons": [("Start", "finish")],
+    })
+    return steps
 
 
 def load_config() -> AppConfig:
@@ -907,6 +986,7 @@ class ChatApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.config = load_config()
+        self.first_run = not getattr(self.config, "onboarding_done", False)
         self.q: queue.Queue = queue.Queue()
         self.memory = MemoryStore()
         self.sessions = SessionStore()
@@ -951,10 +1031,13 @@ class ChatApp:
         self.gpu_backend: str | None = None
         self.log_window: tk.Toplevel | None = None
         self.memory_window: tk.Toplevel | None = None
+        self.onboarding_win: tk.Toplevel | None = None
         self.log_text: tk.Text | None = None
         self.building = False
         self._build_proc: subprocess.Popen | None = None
         self._build_ui()
+        if self.first_run:
+            self.root.after(900, self._maybe_show_onboarding)
         self._refresh_paths()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(60, self._pump)
@@ -980,30 +1063,10 @@ class ChatApp:
         self.ui_font = family
         self.mono_font = mono
         self._load_icons()
+        self._palette = theme_palette(THEME_DARK)
 
         style = ttk.Style(self.root)
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
-        style.configure(".", background=BG, foreground=INK, font=(family, 10))
-        style.configure("TFrame", background=BG)
-        style.configure("Card.TFrame", background=CARD)
-        style.configure("TLabel", background=BG, foreground=INK)
-        style.configure("Card.TLabel", background=CARD, foreground=INK)
-        style.configure("Sub.TLabel", background=BG, font=(family, 10), foreground=MUTED)
-        style.configure("Tiny.TLabel", background=BG, font=(family, 9), foreground=MUTED)
-        style.configure("CardTiny.TLabel", background=CARD, font=(family, 9), foreground=MUTED)
-        style.configure("Field.TLabel", background=CARD, font=(family, 10, "bold"), foreground=INK)
-        style.configure("Title.TLabel", background=BG, font=(family, 20, "bold"), foreground=INK)
-        style.configure("Soft.TButton", padding=(11, 6))
-        style.configure("TButton", padding=(9, 5))
-        style.configure("TCheckbutton", background=CARD, foreground=INK)
-        style.map("TCheckbutton", background=[("active", CARD)])
-        style.configure("TCombobox", padding=4)
-        style.configure("Accent.TButton", background=ACCENT, foreground="#ffffff",
-                        font=(family, 10, "bold"), padding=(16, 8))
-        style.map("Accent.TButton",
-                  background=[("active", ACCENT_HOVER), ("!disabled", ACCENT)],
-                  foreground=[("!disabled", "#ffffff")])
+        configure_ttk_styles(style, family, self._palette)
 
         menubar = tk.Menu(self.root)
         file_menu = tk.Menu(menubar, tearoff=0)
@@ -1029,6 +1092,7 @@ class ChatApp:
         menubar.add_cascade(label="Server", menu=server_menu)
         help_menu = tk.Menu(menubar, tearoff=0)
         help_menu.add_command(label="Setup & help", command=self.show_help)
+        help_menu.add_command(label="Guided tour", command=self.show_guided_tour)
         help_menu.add_command(label="About", command=self.show_about)
         menubar.add_cascade(label="Help", menu=help_menu)
         self.root.config(menu=menubar)
@@ -1044,30 +1108,35 @@ class ChatApp:
 
         # ------------------------------------------------------------ top ----
         header = tk.Frame(main, bg=BG)
-        header.pack(fill="x", padx=22, pady=(12, 2))
-        # Quiet header: sidebar toggle, conversation title, readiness pill.
-        # Server plumbing lives in the Server menu + setup bar, not the headline.
+        header.pack(fill="x", padx=24, pady=(14, 4))
         self.sidebar_toggle_btn = tk.Button(
             header, text="☰", command=self._toggle_sidebar,
-            bg=BG, fg=MUTED, activebackground=BG, relief="flat", bd=0,
-            cursor="hand2", font=(family, 12), padx=6,
+            **flat_button_kw(self._palette, bg_key="BG", fg_key="MUTED", hover_key="SURFACE", family=family, size=13),
+            padx=8, pady=2,
         )
-        self.sidebar_toggle_btn.pack(side="left", padx=(0, 6))
+        self.sidebar_toggle_btn.pack(side="left", padx=(0, 8))
         left = tk.Frame(header, bg=BG)
         left.pack(side="left", fill="x", expand=True)
         self.model_var = tk.StringVar(value="")
         self.title_var = tk.StringVar(value=getattr(self.session, "title", "") or "New chat")
         tk.Label(
             left, textvariable=self.title_var, bg=BG, fg=INK,
-            font=(family, 13, "bold"),
+            font=(family, 15, "bold"),
         ).pack(anchor="w")
-        status_row = tk.Frame(left, bg=BG)
-        status_row.pack(anchor="w", pady=(1, 0))
-        self.dot = tk.Label(status_row, text="●", bg=BG, fg=MUTED, font=(family, 9))
+        tk.Label(
+            left, text=APP_TAGLINE, bg=BG, fg=MUTED, font=(family, 9),
+        ).pack(anchor="w", pady=(1, 0))
+        self.status_pill = tk.Frame(header, bg=ACCENT_SOFT, highlightthickness=0)
+        self.status_pill.pack(side="right", padx=(8, 0))
+        status_row = tk.Frame(self.status_pill, bg=ACCENT_SOFT)
+        status_row.pack(padx=10, pady=5)
+        self.dot = tk.Label(status_row, text="●", bg=ACCENT_SOFT, fg=MUTED, font=(family, 8))
         self.dot.pack(side="left")
         self.server_state_var = tk.StringVar(value="Not ready")
-        tk.Label(status_row, textvariable=self.server_state_var, bg=BG, fg=MUTED,
-                 font=(family, 9)).pack(side="left", padx=(4, 0))
+        tk.Label(
+            status_row, textvariable=self.server_state_var, bg=ACCENT_SOFT, fg=INK,
+            font=(family, 9, "bold"),
+        ).pack(side="left", padx=(5, 0))
         self.server_detail_var = tk.StringVar(value="")
         self.gpu_var = tk.StringVar(value="")
         # Compatibility handles (unpacked): state code updates these labels,
@@ -1076,27 +1145,30 @@ class ChatApp:
         self.download_btn = ttk.Button(header, text="Download model", command=self.download_model, style="Soft.TButton")
 
         # ------------------------------------------------------- controls -----
-        self.controls = tk.Frame(main, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-        self.controls.pack(fill="x", padx=22, pady=(8, 8))
-        inner = tk.Frame(self.controls, bg=CARD)
-        inner.pack(fill="x", padx=12, pady=8)
+        self.controls = tk.Frame(main, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        self.controls.pack(fill="x", padx=24, pady=(6, 10))
+        inner = tk.Frame(self.controls, bg=SURFACE)
+        inner.pack(fill="x", padx=14, pady=10)
 
-        self.mode_frame = tk.Frame(inner, bg=BORDER)
+        tk.Label(
+            inner, text="Mode", bg=SURFACE, fg=MUTED, font=(family, 9, "bold"),
+        ).pack(side="left", padx=(0, 8))
+        self.mode_frame = tk.Frame(inner, bg=BORDER, highlightthickness=0)
         self.mode_frame.pack(side="left")
         self.mode_buttons: dict[str, tk.Button] = {}
         for key in MODES:
             button = tk.Button(
                 self.mode_frame, text=MODE_LABELS[key],
                 command=lambda k=key: self.set_mode(k),
-                relief="flat", bd=0, padx=20, pady=5, cursor="hand2",
+                relief="flat", bd=0, padx=22, pady=6, cursor="hand2",
                 font=(family, 9, "bold"), highlightthickness=0,
             )
-            button.pack(side="left", padx=2, pady=2)
+            button.pack(side="left", padx=1, pady=1)
             self.mode_buttons[key] = button
         self._update_mode_buttons()
 
-        tk.Label(inner, text="Reasoning", bg=CARD, fg=INK,
-                 font=(family, 10, "bold")).pack(side="left", padx=(18, 6))
+        tk.Label(inner, text="Reasoning", bg=SURFACE, fg=MUTED,
+                 font=(family, 9, "bold")).pack(side="left", padx=(20, 6))
         self.effort_var = tk.StringVar(
             value=REASONING_LABELS.get(self.config.reasoning_effort, REASONING_LABELS["high"])
         )
@@ -1118,15 +1190,16 @@ class ChatApp:
         self.mode_hint_var = tk.StringVar(
             value=MODE_TAGLINES.get(self.config.mode, MODE_TAGLINES[MODE_CHAT])
         )
-        self.mode_hint_label = tk.Label(inner, textvariable=self.mode_hint_var, bg=CARD, fg=MUTED,
-                 font=(family, 9))
+        self.mode_hint_label = tk.Label(
+            inner, textvariable=self.mode_hint_var, bg=SURFACE, fg=MUTED, font=(family, 9),
+        )
         self.mode_hint_label.pack(side="right")
 
         # ----------------------------------------------------------- chat -----
         body = tk.Frame(main, bg=BG)
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
-        chat_card = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        chat_card = tk.Frame(body, bg=CARD, highlightbackground=COMPOSER_RING, highlightthickness=1)
         chat_card.grid(row=0, column=0, sticky="nsew")
         chat_card.rowconfigure(0, weight=1)
         chat_card.columnconfigure(0, weight=1)
@@ -1141,13 +1214,25 @@ class ChatApp:
         chat_scroll.grid(row=0, column=1, sticky="ns")
         self.chat.configure(yscrollcommand=chat_scroll.set)
 
+        self.chat.tag_configure(
+            "welcome_hero", foreground=INK, font=(family, 26, "bold"),
+            spacing1=28, spacing3=10, justify="center",
+        )
+        self.chat.tag_configure(
+            "welcome_magic", foreground=MAGIC, font=(family, 10, "bold"),
+            spacing1=8, spacing3=6, justify="center",
+        )
         self.chat.tag_configure("welcome_title", foreground=INK, font=(family, 21, "bold"), spacing1=20, spacing3=6)
         self.chat.tag_configure("welcome_sub", foreground=ACCENT, font=(family, 10, "bold"), spacing1=14, spacing3=2)
-        self.chat.tag_configure("welcome", foreground=MUTED, font=(family, 10), spacing3=2, lmargin1=4, lmargin2=4)
+        self.chat.tag_configure(
+            "welcome", foreground=MUTED, font=(family, 10), spacing3=3,
+            lmargin1=8, lmargin2=8, justify="center",
+        )
         self.chat.tag_configure("user_name", foreground=ACCENT, font=(family, 10, "bold"), spacing1=14)
-        user_bg = ACCENT if THEME_DARK else "#e6f4f1"
-        self.chat.tag_configure("user", foreground=INK, font=(family, 11), spacing3=6,
-                                lmargin1=14, lmargin2=14, background=user_bg)
+        self.chat.tag_configure(
+            "user", foreground=INK, font=(family, 11), spacing3=6,
+            lmargin1=14, lmargin2=14, background=USER_BUBBLE,
+        )
         self.chat.tag_configure("assistant_name", foreground=ACCENT, font=(family, 10, "bold"), spacing1=14)
         self.chat.tag_configure("assistant", foreground=INK, font=(family, 11), spacing3=4, lmargin1=4, lmargin2=4)
         self.chat.tag_configure("reasoning_label", foreground=MUTED, font=(family, 9, "italic"), spacing1=6)
@@ -1207,30 +1292,35 @@ class ChatApp:
         self.input_frame = tk.Frame(main, bg=BG)
         self.input_frame.columnconfigure(0, weight=1)
         input_card = tk.Frame(
-            self.input_frame, bg=CARD, highlightbackground=BORDER, highlightthickness=1
+            self.input_frame, bg=CARD,
+            highlightbackground=COMPOSER_RING, highlightthickness=2,
         )
         input_card.grid(row=0, column=0, sticky="nsew")
         input_card.columnconfigure(0, weight=1)
+        self._composer_card = input_card
         self.input = tk.Text(
-            input_card, height=3, wrap="word", font=(family, 11), undo=True,
+            input_card, height=4, wrap="word", font=(family, 11), undo=True,
             relief="flat", borderwidth=0, highlightthickness=0,
-            bg=CARD, fg=INK, insertbackground=INK, padx=16, pady=12,
+            bg=CARD, fg=INK, insertbackground=ACCENT, padx=18, pady=14,
         )
         self.input.grid(row=0, column=0, sticky="nsew")
-        self.input_editor = RTLInput(self.input, self.send, placeholder="Message Raonix…")
+        self.input.bind("<FocusIn>", lambda _e: input_card.configure(highlightbackground=ACCENT))
+        self.input.bind("<FocusOut>", lambda _e: input_card.configure(highlightbackground=COMPOSER_RING))
+        self.input_editor = RTLInput(self.input, self.send, placeholder="Ask Raonix anything…")
         # Send/Stop live inside the composer card (the pattern every chat app
         # uses); Stop only appears while a reply is generating.
         buttons = tk.Frame(input_card, bg=CARD)
         buttons.grid(row=0, column=1, sticky="se", padx=(0, 8), pady=(0, 8))
-        self.send_btn = ttk.Button(buttons, text="Send", command=self.send, style="Accent.TButton")
+        self.send_btn = ttk.Button(buttons, text="Send  ✦", command=self.send, style="Accent.TButton")
         self.send_btn.pack()
         self.stop_btn = ttk.Button(
             buttons, text="Stop", command=self.stop_generation, style="Soft.TButton",
         )
         tk.Label(
-            self.input_frame, text="Enter to send  ·  Shift+Enter for a new line",
+            self.input_frame,
+            text="Enter to send  ·  Shift+Enter for a new line  ·  Ctrl+N new chat",
             bg=BG, fg=MUTED, font=(family, 9),
-        ).grid(row=1, column=0, sticky="w", padx=2, pady=(5, 0))
+        ).grid(row=1, column=0, sticky="w", padx=2, pady=(6, 0))
 
         # Setup bar: shown only until the model is actually ready, so the
         # welcome screen never invites typing into a dead end.
@@ -1291,12 +1381,12 @@ class ChatApp:
 
     def _build_sidebar(self) -> None:
         family = self.ui_font
-        self.sidebar = tk.Frame(self.shell, bg=SIDEBAR_BG, width=262)
+        self.sidebar = tk.Frame(self.shell, bg=SIDEBAR_BG, width=284)
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
 
         brand = tk.Frame(self.sidebar, bg=SIDEBAR_BG)
-        brand.pack(fill="x", padx=16, pady=(18, 10))
+        brand.pack(fill="x", padx=18, pady=(20, 12))
         try:
             mark = self.mark_image.subsample(3, 3)
             self._sidebar_mark = mark
@@ -1304,52 +1394,52 @@ class ChatApp:
         except (AttributeError, tk.TclError):
             pass
         tk.Label(
-            brand, text="Raonix", bg=SIDEBAR_BG, fg="#ffffff",
-            font=(family, 15, "bold"),
-        ).pack(side="left", padx=(8, 0))
+            brand, text="Raonix", bg=SIDEBAR_BG, fg=SIDEBAR_INK,
+            font=(family, 16, "bold"),
+        ).pack(side="left", padx=(10, 0))
         tk.Label(
-            brand, text="local", bg=SIDEBAR_BG, fg="#5eead4",
+            brand, text="✦ private", bg=SIDEBAR_BG, fg=ACCENT,
             font=(family, 9, "bold"),
-        ).pack(side="left", padx=(6, 0), pady=(3, 0))
+        ).pack(side="left", padx=(8, 0), pady=(4, 0))
 
         tk.Button(
-            self.sidebar, text="+   New chat", command=self.new_chat,
+            self.sidebar, text="＋  New chat", command=self.new_chat,
             bg=ACCENT, fg="#ffffff", activebackground=ACCENT_HOVER,
             activeforeground="#ffffff", relief="flat", bd=0, cursor="hand2",
-            font=(family, 10, "bold"), anchor="w", padx=14, pady=9,
-        ).pack(fill="x", padx=12, pady=(2, 10))
+            font=(family, 10, "bold"), anchor="center", padx=14, pady=10,
+        ).pack(fill="x", padx=14, pady=(0, 12))
 
         self.session_filter_var = tk.StringVar()
         entry = tk.Entry(
-            self.sidebar, textvariable=self.session_filter_var, bg="#1f2937",
-            fg="#e5e7eb", insertbackground="#e5e7eb", relief="flat", bd=0,
-            font=(family, 9),
+            self.sidebar, textvariable=self.session_filter_var, bg=SIDEBAR_SURFACE,
+            fg=SIDEBAR_INK, insertbackground=SIDEBAR_INK, relief="flat", bd=0,
+            font=(family, 10),
         )
-        entry.pack(fill="x", padx=12, ipady=6)
-        self._filter_placeholder = "Search chats"
+        entry.pack(fill="x", padx=14, ipady=8)
+        self._filter_placeholder = "Search conversations"
         self._filter_entry = entry
         entry.insert(0, self._filter_placeholder)
-        entry.configure(fg="#9ca3af")
+        entry.configure(fg=SIDEBAR_MUTED)
 
         def filter_focus_in(_event) -> None:
             if entry.get() == self._filter_placeholder:
                 entry.delete(0, "end")
-                entry.configure(fg="#e5e7eb")
+                entry.configure(fg=SIDEBAR_INK)
 
         def filter_focus_out(_event) -> None:
             if not entry.get().strip():
                 entry.delete(0, "end")
                 entry.insert(0, self._filter_placeholder)
-                entry.configure(fg="#9ca3af")
+                entry.configure(fg=SIDEBAR_MUTED)
                 self._refresh_session_list()
 
         entry.bind("<FocusIn>", filter_focus_in)
         entry.bind("<FocusOut>", filter_focus_out)
         self.session_filter_var.trace_add("write", lambda *_: self._refresh_session_list())
         tk.Label(
-            self.sidebar, text="Recent", bg=SIDEBAR_BG, fg="#cbd5e1",
+            self.sidebar, text="Chats", bg=SIDEBAR_BG, fg=SIDEBAR_MUTED,
             font=(family, 9, "bold"), anchor="w",
-        ).pack(fill="x", padx=18, pady=(12, 4))
+        ).pack(fill="x", padx=20, pady=(14, 6))
 
         wrap = tk.Frame(self.sidebar, bg=SIDEBAR_BG)
         wrap.pack(fill="both", expand=True, padx=6)
@@ -1375,37 +1465,38 @@ class ChatApp:
         footer.pack(side="bottom", fill="x", padx=12, pady=12)
         self.memory_btn = tk.Button(
             footer, text="Memory · 0", command=self.show_memory,
-            bg="#1f2937", fg="#e5e7eb", activebackground="#374151",
-            activeforeground="#ffffff", relief="flat", bd=0, cursor="hand2",
-            font=(family, 9), anchor="w", padx=10, pady=6,
+            bg=SIDEBAR_SURFACE, fg=SIDEBAR_INK, activebackground=ACCENT_SOFT,
+            activeforeground=SIDEBAR_INK, relief="flat", bd=0, cursor="hand2",
+            font=(family, 9), anchor="w", padx=12, pady=8,
         )
         self.memory_btn.pack(fill="x", pady=2)
         row = tk.Frame(footer, bg=SIDEBAR_BG)
         row.pack(fill="x", pady=2)
         for label, command in (("Settings", self.open_settings), ("Help", self.show_help)):
             tk.Button(
-                row, text=label, command=command, bg="#1f2937", fg="#e5e7eb",
-                activebackground="#374151", activeforeground="#ffffff",
+                row, text=label, command=command, bg=SIDEBAR_SURFACE, fg=SIDEBAR_INK,
+                activebackground=ACCENT_SOFT, activeforeground=SIDEBAR_INK,
                 relief="flat", bd=0, cursor="hand2", font=(family, 9),
-                pady=6,
-            ).pack(side="left", fill="x", expand=True, padx=(0, 2))
+                pady=8,
+            ).pack(side="left", fill="x", expand=True, padx=(0, 3))
         tk.Label(
-            footer, text=f"v{APP_VERSION} · private & offline", bg=SIDEBAR_BG,
-            fg="#cbd5e1", font=(family, 9), anchor="w",
-        ).pack(fill="x", pady=(8, 0))
+            footer, text=f"v{APP_VERSION}  ·  stays on your machine", bg=SIDEBAR_BG,
+            fg=SIDEBAR_MUTED, font=(family, 9), anchor="w",
+        ).pack(fill="x", pady=(10, 0))
 
         # Work-mode pet (shown only in Work mode).
-        self.pet_frame = tk.Frame(footer, bg=SIDEBAR_BG)
+        # The pet floats over the main window and wanders around it.
+        self.pet_frame = tk.Frame(self.root, bg=BG)
         self.pet_canvas = PetCanvas(
-            self.pet_frame, style=self.config.pet_style, size=108, bg=SIDEBAR_BG,
+            self.pet_frame, style=self.config.pet_style, size=108, bg=BG,
             on_style_change=self._save_pet_style,
         )
         self.pet_canvas.pack(pady=(6, 0))
         tk.Label(
-            self.pet_frame, text="Work pet — click to restyle", bg=SIDEBAR_BG,
-            fg="#cbd5e1", font=(family, 9), anchor="center",
+            self.pet_frame, text="Work pet — click to restyle", bg=BG,
+            fg=INK, font=(family, 9), anchor="center",
         ).pack()
-        self.pet_frame.pack_forget()
+        self.pet_frame.place_forget()
 
     def _refresh_session_list(self) -> None:
         frame = getattr(self, "session_list_frame", None)
@@ -1423,9 +1514,9 @@ class ChatApp:
             text = (f"No matches for “{query}”" if query
                     else "No conversations yet — start your first chat below.")
             tk.Label(
-                frame, text=text, bg=SIDEBAR_BG, fg="#cbd5e1",
-                wraplength=220, font=(self.ui_font, 10), anchor="w",
-            ).pack(fill="x", padx=12, pady=8)
+                frame, text=text, bg=SIDEBAR_BG, fg=SIDEBAR_MUTED,
+                wraplength=240, font=(self.ui_font, 10), anchor="w",
+            ).pack(fill="x", padx=14, pady=10)
             return
         if query:
             for session in sessions:
@@ -1441,9 +1532,9 @@ class ChatApp:
                 groups.append((label, [session]))
         for label, group in groups:
             tk.Label(
-                frame, text=label, bg=SIDEBAR_BG, fg="#cbd5e1",
+                frame, text=label, bg=SIDEBAR_BG, fg=SIDEBAR_MUTED,
                 font=(self.ui_font, 9, "bold"), anchor="w",
-            ).pack(fill="x", padx=14, pady=(10, 2))
+            ).pack(fill="x", padx=16, pady=(10, 3))
             for session in group:
                 self._session_row(session)
 
@@ -1468,12 +1559,12 @@ class ChatApp:
         family = self.ui_font
         active = session.id == getattr(self.session, "id", "")
         bg = ACCENT if active else SIDEBAR_BG
-        hover = ACCENT_HOVER if active else "#1f2937"
+        hover = ACCENT_HOVER if active else SIDEBAR_SURFACE
         row = tk.Frame(self.session_list_frame, bg=bg, cursor="hand2")
         row.pack(fill="x", pady=1, padx=2)
         # Visible ⋯ menu (right-click still works for those who know it).
         kebab = tk.Button(
-            row, text="⋯", bg=bg, fg="#ffffff" if active else "#cbd5e1",
+            row, text="⋯", bg=bg, fg="#ffffff" if active else SIDEBAR_MUTED,
             activebackground=hover, activeforeground="#ffffff",
             relief="flat", bd=0, cursor="hand2", font=(family, 11, "bold"),
             padx=6, pady=0,
@@ -1483,14 +1574,14 @@ class ChatApp:
         kebab.configure(command=lambda w=kebab, s=session: self._session_menu_at(w, s))
         title = tk.Label(
             row, text=session.title or "New chat", bg=bg,
-            fg="#ffffff" if active else "#e5e7eb", anchor="w", justify="left",
+            fg="#ffffff" if active else SIDEBAR_INK, anchor="w", justify="left",
             wraplength=178, font=(family, 10, "bold" if active else "normal"),
         )
         title.pack(fill="x", padx=9, pady=(5, 0))
         meta_text = snippet or f"{MODE_LABELS.get(session.mode, 'Chat')} · {self._friendly_time(session.updated)}"
         meta = tk.Label(
             row, text=meta_text,
-            bg=bg, fg="#ccfbf1" if active else "#cbd5e1", anchor="w",
+            bg=bg, fg="#ecfeff" if active else SIDEBAR_MUTED, anchor="w",
             wraplength=190, font=(family, 9),
         )
         meta.pack(fill="x", padx=9, pady=(0, 5))
@@ -1780,6 +1871,32 @@ class ChatApp:
         bar.pack(side="bottom", fill="x", padx=22, pady=(0, 2), before=self.input_frame)
         self._sync_composer()
 
+    # -------------------------------------------------- first-run tour ----
+    def _maybe_show_onboarding(self) -> None:
+        if self._shutdown or not self.first_run:
+            return
+        if getattr(self, "onboarding_win", None) is not None:
+            return
+        self.onboarding_win = OnboardingWindow(self)
+
+    def _finish_onboarding(self) -> None:
+        if not getattr(self, "first_run", False):
+            return
+        self.first_run = False
+        self.config.onboarding_done = True
+        save_config(self.config)
+
+    def show_guided_tour(self) -> None:
+        win = getattr(self, "onboarding_win", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.lift()
+                    return
+            except tk.TclError:
+                pass
+        self.onboarding_win = OnboardingWindow(self)
+
     def _toggle_sidebar(self) -> None:
         sidebar = getattr(self, "sidebar", None)
         if sidebar is None:
@@ -1925,19 +2042,29 @@ class ChatApp:
         for child in self.examples_bar.winfo_children():
             child.destroy()
         tk.Label(
-            self.examples_bar, text="Try:", bg=BG, fg=MUTED, font=(self.ui_font, 9)
-        ).pack(side="left", padx=(2, 6))
+            self.examples_bar, text="Suggestions", bg=BG, fg=MUTED,
+            font=(self.ui_font, 9, "bold"),
+        ).pack(side="left", padx=(2, 8))
         for example_label, example_prompt in EXAMPLES.get(self.config.mode, EXAMPLES[MODE_CHAT]):
             self._chip(example_label, example_prompt)
 
     def _chip(self, text: str, prompt: str) -> None:
         button = tk.Button(
             self.examples_bar, text=text, command=lambda: self._use_example(prompt),
-            bg=BORDER, fg=INK, activebackground=CARD,
-            activeforeground=INK, relief="flat", bd=0, padx=12, pady=5,
+            bg=CARD, fg=INK, activebackground=ACCENT_SOFT,
+            activeforeground=INK, relief="flat", bd=0, padx=14, pady=7,
             cursor="hand2", font=(self.ui_font, 10),
+            highlightbackground=BORDER, highlightthickness=1,
         )
-        button.pack(side="left", padx=(0, 6))
+        button.pack(side="left", padx=(0, 8))
+        button.bind(
+            "<Enter>",
+            lambda _e, b=button: b.configure(bg=ACCENT_SOFT, highlightbackground=ACCENT),
+        )
+        button.bind(
+            "<Leave>",
+            lambda _e, b=button: b.configure(bg=CARD, highlightbackground=BORDER),
+        )
 
     def _use_example(self, prompt: str) -> None:
         self.input_editor.set_text(prompt)
@@ -1975,8 +2102,8 @@ class ChatApp:
         for key, button in self.mode_buttons.items():
             active = key == self.config.mode
             button.configure(
-                bg=ACCENT if active else CARD,
-                fg="#ffffff" if active else MUTED,
+                bg=ACCENT if active else SURFACE,
+                fg="#ffffff" if active else INK,
                 activebackground=ACCENT_HOVER if active else BORDER,
                 activeforeground="#ffffff" if active else INK,
                 state="disabled" if self.generating else "normal",
@@ -2043,9 +2170,77 @@ class ChatApp:
         if not hasattr(self, "pet_frame"):
             return
         if self.config.mode == MODE_WORK and bool(getattr(self.config, "pet_enabled", False)):
-            self.pet_frame.pack(fill="x", pady=(10, 0))
+            if not self.pet_frame.winfo_manager():
+                self._show_pet()
         else:
-            self.pet_frame.pack_forget()
+            self._hide_pet()
+
+    def _hide_pet(self) -> None:
+        frame = getattr(self, "pet_frame", None)
+        if frame is not None:
+            frame.place_forget()
+        job = getattr(self, "_roam_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+            self._roam_job = None
+
+    def _show_pet(self) -> None:
+        frame = self.pet_frame
+        try:
+            w = self.root.winfo_width()
+            h = self.root.winfo_height()
+        except tk.TclError:
+            return
+        if w <= 0 or h <= 0:
+            # The window is not mapped yet; retry shortly.
+            self.root.after(300, self._show_pet)
+            return
+        tw = frame.winfo_width() or 120
+        th = frame.winfo_height() or 60
+        x = 4
+        y = max(4, min(h - th - 4, max(4, (h - th) // 2)))
+        frame.place(x=x, y=y)
+        if getattr(self, "_roam_job", None) is None:
+            self._roam_job = self.root.after(700, self._roam_pet_tick)
+
+    def _roam_pet_tick(self) -> None:
+        """Move the pet toward a random spot in the window; it hops sometimes."""
+        frame = getattr(self, "pet_frame", None)
+        if frame is None or not frame.winfo_exists():
+            self._roam_job = None
+            return
+        try:
+            w = self.root.winfo_width()
+            h = self.root.winfo_height()
+        except tk.TclError:
+            return
+        if w <= 0 or h <= 0:
+            self._roam_job = self.root.after(300, self._roam_pet_tick)
+            return
+        info = frame.place_info()
+        if not info:
+            self._roam_job = None
+            return
+        x = int(info.get("x", 0) or 0)
+        y = int(info.get("y", 0) or 0)
+        tw = frame.winfo_width() or 120
+        th = frame.winfo_height() or 60
+        max_x = max(0, w - tw - 4)
+        max_y = max(0, h - th - 4)
+        tx = random.uniform(4, max(5, max_x + 4))
+        ty = random.uniform(4, max(5, max_y + 4))
+        step = random.uniform(6, 16)
+        dx = max(-step, min(step, tx - x))
+        if random.random() < 0.2:
+            dy = random.uniform(-8, 8)  # hop
+        else:
+            dy = max(-step, min(step, ty - y))
+        frame.place(x=x + dx, y=y + dy)
+        delay = random.uniform(350, 900)
+        self._roam_job = self.root.after(delay, self._roam_pet_tick)
 
     def _save_pet_style(self) -> None:
         if hasattr(self, "pet_canvas"):
@@ -2324,28 +2519,32 @@ class ChatApp:
 
     def _show_welcome(self) -> None:
         mode = self.config.mode
-        mode_title = "Chat mode" if mode == MODE_CHAT else "Work mode"
-        self._append("Welcome to Raonix\n", "welcome_title")
+        hero = "What can I help with?" if mode == MODE_CHAT else "What should we build?"
+        self._append(f"{hero}\n", "welcome_hero")
         self._append(
-            f"{mode_title} — {MODE_TAGLINES.get(mode, '')}\n",
+            f"{MODE_LABELS[mode]} mode — {MODE_TAGLINES.get(mode, '')}\n",
             "welcome",
         )
         self._append(
-            "A private assistant powered by Raon-1 mini, running entirely on this computer.\n",
-            "welcome",
+            "✦ Private local AI · powered by Raon-1 mini on this computer\n",
+            "welcome_magic",
         )
         if not getattr(self, "server_ready", False):
-            self._append("Getting ready\n", "welcome_sub")
+            self._append("\nAlmost ready\n", "welcome_sub")
             self._append(
-                "Raonix can't reply yet. Use the bar below the message box to "
-                "finish setup — the first download is large, and Raonix will "
-                "show its progress there and tell you when it's ready.\n",
+                "Finish the one-time setup in the bar below the message box. "
+                "Large downloads show progress and can resume if interrupted.\n",
                 "welcome",
             )
-        self._append("Tips\n", "welcome_sub")
-        self._append("• Raonix asks before remembering details about you, and memory is shared across Chat and Work.\n", "welcome")
-        self._append("• Higher reasoning means more thinking before the answer.\n", "welcome")
-        self._append("• Your conversations stay on this machine. They are stored as plain files, so anyone with access to this computer account can read them.\n", "welcome")
+        else:
+            self._append(
+                "\nPick a suggestion below or type in the box — Enter sends, Shift+Enter adds a line.\n",
+                "welcome",
+            )
+        self._append("\nGood to know\n", "welcome_sub")
+        self._append("• Memory is shared across Chat and Work; Raonix asks before saving personal details.\n", "welcome")
+        self._append("• Dial reasoning from None (fast) to Max (deepest thinking).\n", "welcome")
+        self._append("• Chats stay on this machine as plain files on your account.\n", "welcome")
         self.chat.see("1.0")
 
     def _begin_assistant(self) -> None:
@@ -2446,10 +2645,25 @@ class ChatApp:
         self._update_ready_ui()
 
     def _set_server_state(self, state: str, detail: str | None = None) -> None:
-        colors = {"ready": "#16a34a", "loading": "#f59e0b", "error": "#dc2626", "stopped": MUTED}
+        colors = {
+            "ready": READY_OK, "loading": READY_WAIT,
+            "error": READY_ERR, "stopped": MUTED,
+        }
+        pill_bg = {
+            "ready": ACCENT_SOFT, "loading": ACCENT_SOFT,
+            "error": ACCENT_SOFT, "stopped": SURFACE,
+        }
         labels = {"ready": "Ready", "loading": "Starting…", "error": "Not ready", "stopped": "Not ready"}
         self._server_busy = state == "loading"
         self.dot.configure(foreground=colors.get(state, MUTED))
+        pill = getattr(self, "status_pill", None)
+        if pill is not None:
+            bg = pill_bg.get(state, SURFACE)
+            pill.configure(bg=bg)
+            for child in pill.winfo_children():
+                child.configure(bg=bg)
+                for grand in child.winfo_children():
+                    grand.configure(bg=bg)
         self.server_state_var.set(labels.get(state, state))
         if detail is not None:
             self.server_detail_var.set(detail[-120:])
@@ -3702,6 +3916,7 @@ class ChatApp:
             self._read_gen_settings()
             self._save_session()
             self.config.window_geometry = self.root.geometry()
+            self._finish_onboarding()
             save_config(self.config)
         except tk.TclError:
             pass
@@ -3851,6 +4066,10 @@ Chat and Work
   it to remember in both. Switching mode mid-conversation asks whether to
   continue the same chat or start a new one.
 
+First run
+  A short welcome tour explains the app the first time you launch it. It also
+  stays available from Help -> Guided tour.
+
 Your conversations
   Chats save automatically in the sidebar on the left. Click one to reopen
   it. Search looks through titles and message text. Use the ⋯ button on a
@@ -3952,6 +4171,114 @@ About this app
             )
             btn.pack(anchor="w", pady=2)
         ttk.Button(frame, text="Close", command=win.destroy).pack(anchor="e", pady=(16, 0))
+
+
+class OnboardingWindow(tk.Toplevel):
+    """First-run tour: a short, skippable walkthrough of the app.
+
+    Opened automatically once (when the config has onboarding_done unset),
+    and from Help -> Guided tour at any time.
+    """
+
+    def __init__(self, app) -> None:
+        super().__init__(app.root)
+        self.app = app
+        self.title("Welcome to Raonix")
+        self.geometry("580x480")
+        self.resizable(False, False)
+        self.transient(app.root)
+        self.configure(bg=BG)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        self._index = 0
+        hero = tk.Frame(self, bg=ACCENT, height=4)
+        hero.pack(fill="x")
+        outer = ttk.Frame(self, style="Card.TFrame", padding=20)
+        outer.pack(fill="both", expand=True)
+        tk.Label(
+            outer, text=f"Raonix {APP_VERSION}", bg=CARD, fg=MAGIC,
+            font=(app.ui_font, 10, "bold"),
+        ).pack(anchor="w")
+        self.title_var = tk.StringVar()
+        ttk.Label(
+            outer, textvariable=self.title_var, style="Card.TLabel",
+            font=(app.ui_font, 16, "bold"),
+        ).pack(anchor="w", pady=(4, 0))
+        self.body = tk.Label(
+            outer, text="", bg=CARD, fg=INK, font=(app.ui_font, 10),
+            wraplength=510, justify="left",
+        )
+        self.body.pack(anchor="w", pady=(10, 16))
+        self.btn_frame = tk.Frame(outer, bg=CARD)
+        self.btn_frame.pack(anchor="e")
+        self._buttons: dict[str, tk.Button] = {}
+        self._next_label: str | None = None
+        self._render()
+        self._focus_next()
+
+    def _steps(self) -> list[dict]:
+        model_missing = resolve_model(self.app.config.model_path) is None
+        server_missing = resolve_server(self.app.config.server_bin) is None
+        return build_onboarding_steps(model_missing, server_missing)
+
+    def _render(self) -> None:
+        steps = self._steps()
+        step = steps[self._index]
+        self.title_var.set(step["title"])
+        self.body.configure(text="\n".join(step["lines"]))
+        for btn in self._buttons.values():
+            btn.destroy()
+        self._buttons = {}
+        for label, action in step["buttons"]:
+            primary = action in ("next", "finish", "download_model")
+            if primary:
+                btn = ttk.Button(
+                    self.btn_frame, text=label,
+                    command=lambda a=action: self._on_action(a),
+                    style="Accent.TButton" if action != "download_model" else "Magic.TButton",
+                )
+            else:
+                btn = tk.Button(
+                    self.btn_frame, text=label,
+                    command=lambda a=action: self._on_action(a),
+                    bg=CARD, fg=MUTED, activebackground=ACCENT_SOFT, relief="flat", bd=0,
+                    cursor="hand2", font=(self.app.ui_font, 10),
+                    padx=14, pady=6,
+                )
+            btn.pack(side="left", padx=4)
+            self._buttons[label] = btn
+            if action == "next":
+                self._next_label = label
+
+    def _focus_next(self) -> None:
+        if not self._buttons:
+            return
+        label = self._next_label if self._next_label in self._buttons else next(iter(self._buttons))
+        self._buttons[label].focus_set()
+
+    def _on_action(self, action: str) -> None:
+        steps = self._steps()
+        if action == "next":
+            if self._index < len(steps) - 1:
+                self._index += 1
+                self._render()
+                self._focus_next()
+            else:
+                self._close()
+        elif action in ("skip", "finish"):
+            self._close()
+        elif action == "download_model":
+            self.app.download_model()
+        elif action == "open_settings":
+            self.app.open_settings()
+
+    def _close(self) -> None:
+        app = getattr(self, "app", None)
+        if app is not None:
+            app._finish_onboarding()
+            if getattr(app, "onboarding_win", None) is self:
+                app.onboarding_win = None
+        self.destroy()
 
 
 class MemoryDialog(tk.Toplevel):

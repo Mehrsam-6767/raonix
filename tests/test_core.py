@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import raonix_download
-from raonix import friendly_error
+from raonix import AppConfig, build_onboarding_steps, friendly_error
 from raonix_agent import AgentTools, ToolCall, parse_tool_calls
 from raonix_download import AVAILABLE_MODELS, DEFAULT_MODEL, download_model, expected_size_bytes
 from raonix_markdown import MarkdownView, parse_blocks, parse_inline, wrap_bare_code
@@ -219,6 +219,38 @@ class DownloadTests(unittest.TestCase):
             raonix_download.BASE_URL = old_base
             server.shutdown()
             server.server_close()
+
+
+class OnboardingTests(unittest.TestCase):
+    def test_flag_defaults_off(self):
+        self.assertFalse(AppConfig().onboarding_done)
+
+    def test_steps_without_model(self):
+        steps = build_onboarding_steps(True, True)
+        self.assertEqual(steps[0]["title"], "Welcome to Raonix 2")
+        self.assertEqual(steps[1]["title"], "Get the model")
+        labels = [label for label, _ in steps[1]["buttons"]]
+        self.assertIn("Download model", labels)
+        self.assertIn("Skip", labels)
+        titles = [s["title"] for s in steps]
+        self.assertIn("Chat and Work", titles)
+        self.assertIn("Everyday tips", titles)
+        self.assertEqual(steps[-1]["buttons"][0][0], "Start")
+        for step in steps:
+            self.assertTrue(step["title"])
+            self.assertTrue(step["lines"])
+            for label, action in step["buttons"]:
+                self.assertIn(action, {"next", "skip", "finish", "download_model", "open_settings"})
+
+    def test_steps_with_model(self):
+        steps = build_onboarding_steps(False, False)
+        self.assertEqual(steps[1]["title"], "Model ready")
+
+    def test_steps_with_model_only(self):
+        steps = build_onboarding_steps(False, True)
+        self.assertEqual(steps[1]["title"], "Get the program")
+        labels = [label for label, _ in steps[1]["buttons"]]
+        self.assertIn("Open Settings", labels)
 
 
 if __name__ == "__main__":

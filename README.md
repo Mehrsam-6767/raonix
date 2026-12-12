@@ -11,7 +11,7 @@
 
 <p align="center">
   <strong>A private, local AI workspace for your desktop.</strong><br>
-  Chat and Work modes. Shared memory. Six reasoning levels. No cloud, no account, no data leaving your machine.
+  Version 2 brings a polished, familiar chat UI — Chat and Work modes, shared memory, six reasoning levels. No cloud, no account, no data leaving your machine.
 </p>
 
 <p align="center">
@@ -44,6 +44,9 @@ KRAFTON's llama.cpp fork, then talks to it over the OpenAI-compatible API.
 - **Rendered answers** — headings, bold/italic, lists, quotes, links, fenced code
   with a language label, inline code, and pipe tables are formatted automatically.
   Bare code is detected and fenced even when the model forgets.
+- **First-run tour** — a short guided walkthrough explains the app on first
+  launch (model setup, Chat vs Work, everyday tips). It appears once and can be
+  reopened anytime from Help → Guided tour.
 - **Reasoning you can dial** — `None`, `Low`, `Medium`, `High`, `XHigh` or `Max`,
   applied per message using Raon's reasoning-effort steering.
 - **Zero setup in the UI** — sampling values from the model card are applied
@@ -275,6 +278,7 @@ args) offer to restart the server.
 ```
 raonix/
 ├── raonix.py                 # the app (stdlib + Tkinter)
+├── raonix_theme.py           # design tokens + ttk styling (v2 UI)
 ├── raonix_rtl.py             # Arabic/Persian shaping + bidi helpers
 ├── raonix_sessions.py        # saved conversations + AI titles
 ├── raonix_agent.py           # workspace tools for Agent mode
