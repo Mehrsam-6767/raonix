@@ -11,7 +11,7 @@
 
 <p align="center">
   <strong>Your private AI workspace — on your desktop, not in the cloud.</strong><br>
-  Chat and Work with Raon-1 mini. Memory that persists. Web lookup when answers need to be fresh.<br>
+  Chat and Work with Raon-1 mini. Memory that persists.<br>
   No account. No subscription. Your data stays on your machine.
 </p>
 
@@ -44,7 +44,6 @@ Built with **Python and Tkinter only** — no `pip install`, no Electron, no bac
 | **Chat & Work** | Two modes, one shared memory. Switch anytime; Raonix asks before mixing modes mid-conversation. |
 | **Modern UI (v2)** | Familiar chat layout, pill buttons, sidebar sessions, setup bar, and a guided first-run tour. |
 | **Automatic reasoning** | Raonix picks thinking depth from your message (`low` … `max`) — no manual dial. Toggle **Show thinking** to see it stream. |
-| **Web lookup** | For timely questions (weather, news, prices, “latest”, dates, or “search the web”), Raonix queries **DuckDuckGo Lite**, pulls excerpts, and cites sources in the prompt. Stdlib only. |
 | **Agent mode (Work)** | Off by default. With your OK before every change, it can read/write files and run commands inside a workspace you choose. |
 | **Sessions** | Auto-saved chats, AI-generated titles, search, rename, delete — grouped by Today / Yesterday / Earlier. |
 | **Rendered replies** | Markdown, code blocks with **Copy**, tables, links — not a terminal dump. |
@@ -124,18 +123,6 @@ Example:
 
 ---
 
-## Web lookup
-
-Raonix includes a built-in plugin (`raonix_web.py`) that runs in **Chat and Work**:
-
-1. Your message is scanned for freshness signals (“today”, “latest”, “weather”, “news”, years `2024`–`2039`, “search the web”, and similar).
-2. If needed, Raonix posts to **DuckDuckGo Lite**, parses titles, URLs, and **result snippets**, and optionally opens one page when the snippet is too short.
-3. That context is added to the system prompt; the model answers with citations when it uses it.
-
-**Network use:** only this lookup (and URLs you click in replies), plus the one-time model download / setup `git clone`. There is no analytics SDK.
-
----
-
 ## Eye & tray
 
 **Settings → Eye (Work mode companion)**
@@ -208,7 +195,6 @@ raonix/
 ├── raonix.py              # Main app
 ├── raonix_theme.py        # v2 design tokens
 ├── raonix_eye.py          # Draggable Eye overlay
-├── raonix_web.py          # DuckDuckGo web lookup
 ├── raonix_reasoning.py    # Auto reasoning level
 ├── raonix_tray.py         # System tray integration
 ├── raonix_widgets.py      # Pill buttons
@@ -247,7 +233,6 @@ GPU backends: **Metal** (macOS), **OpenCL** (Linux/Windows integrated Intel/AMD)
 | Model never **Ready** | Server menu → **Model activity log**; first load is slow. |
 | Out of memory | Lower **Context size** in Settings → Advanced. |
 | Empty / cut-off reply | Raise **Max answer tokens**; thinking counts toward the limit. |
-| Web answers feel stale | Phrase the question with time cues (“today”, “latest”) or say “search the web”. |
 | No tray icon (Linux) | Install `gir1.2-ayatanaappindicator3-0.1` and `python3-gi`; tray-less hide still keeps the model. |
 | Port in use | Raonix picks a nearby free port and saves it. |
 | Desktop shortcut does nothing | `./scripts/install-desktop.sh` or Allow Launching (Linux). |
@@ -258,8 +243,7 @@ GPU backends: **Metal** (macOS), **OpenCL** (Linux/Windows integrated Intel/AMD)
 
 - **No** telemetry, accounts, or cloud inference.
 - Chats, settings, and memory are **local plain files** on your user account.
-- **Web lookup** sends your query to DuckDuckGo and may fetch public result pages when snippets are short — only when Raonix decides the question needs fresh information.
-- Otherwise, network use is: model download, optional `git clone` at setup, and links you open from answers.
+- Network use is limited to: the one-time **model download**, optional **`git clone`** during setup, and **links you open** from answers in your browser.
 - Agent mode is off by default and requires approval per action.
 
 ---

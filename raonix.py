@@ -60,13 +60,12 @@ from raonix_download import AVAILABLE_MODELS, DEFAULT_MODEL, download_model, exp
 from raonix_theme import configure_ttk_styles, flat_button_kw, palette as theme_palette, push_palette
 from raonix_eye import EYE_STYLES, EyeOverlay
 from raonix_tray import start_tray
-from raonix_web import lookup_for_prompt
 from raonix_reasoning import infer_reasoning_effort
 from raonix_widgets import PillButton
 
 APP_NAME = "Raonix"
 APP_TITLE = "Raonix"
-APP_VERSION = "2.1.2"
+APP_VERSION = "2.1.3"
 APP_TAGLINE = "Your private AI workspace"
 COPYRIGHT = "Copyright (c) 2026 Mehrsam Jafarian (GitHub: Mehrsam-6767)"
 DISCLAIMER = (
@@ -507,7 +506,7 @@ def build_onboarding_steps(model_missing: bool, server_missing: bool) -> list[di
         "title": "Everyday tips",
         "lines": [
             "Try: the example chips under the message box.",
-            "Raonix picks reasoning depth from your prompt and searches the web when an answer needs fresh facts.",
+            "Raonix picks reasoning depth from your prompt automatically.",
             "Right-click a reply to Copy, Retry, or Remember selection.",
             "Letting Raonix use tools (Work mode) is off by default and asks before every change.",
         ],
@@ -845,7 +844,6 @@ class ChatApp:
         self._force_quit = False
         self._hidden_to_tray = False
         self._tray_started = False
-        self._web_context: str = ""
         self._eye = EyeOverlay(on_position_save=self._save_eye_position)
         self._build_ui()
         self._ensure_tray()
@@ -3040,14 +3038,6 @@ class ChatApp:
         self.config.reasoning_effort = infer_reasoning_effort(text, mode=self.config.mode)
         if hasattr(self, "auto_reason_var"):
             self.auto_reason_var.set(f"Reasoning: {self.config.reasoning_effort}")
-        self._web_context = ""
-        try:
-            _used_web, web_ctx = lookup_for_prompt(text)
-            if web_ctx:
-                self._web_context = web_ctx
-                self.status_var.set("Using fresh web context for this answer…")
-        except Exception as exc:
-            self._web_context = f"Web lookup error: {exc}"
         if self.config.max_tokens > self.config.ctx_size:
             self._show_notice(
                 f"Max answer tokens ({self.config.max_tokens}) is larger than the "
@@ -3126,8 +3116,6 @@ class ChatApp:
             )
         if self.config.system_prompt.strip():
             parts.append("Additional instructions from the user:\n" + self.config.system_prompt.strip())
-        if getattr(self, "_web_context", ""):
-            parts.append(self._web_context.strip())
         return "\n\n".join(parts)
 
     def _build_payload(self) -> dict:

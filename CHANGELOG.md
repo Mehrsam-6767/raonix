@@ -2,6 +2,11 @@
 
 All notable changes to Raonix are documented here. Version numbers match `APP_VERSION` in `raonix.py`.
 
+## [2.1.3] — 2025-12-13
+
+### Removed
+- Built-in **web search / DuckDuckGo lookup** — Raonix is fully offline again during chat (aside from links you choose to open).
+
 ## [2.1.2] — 2025-12-13
 
 ### Fixed
